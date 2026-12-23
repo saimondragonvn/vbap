@@ -2,6 +2,15 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.5] — 2026-12-23 20:55:13
+- **Release**: `v1.2.5 — Sua-loi-doc-nham-xml-cu-khi (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.2.4`)
+- **Summary**: Sua loi doc nham XML cu khi UI dang dem nguoc va chuyen nhap OTP sang hardware keyevent (7..16)
+- **Diff Stat**: `2 files changed, 26 insertions(+), 4 deletions(-)`
+- **Key Files**:
+- ~ `hupsms_client.py` (modified)
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.2.4] — 2026-12-23 20:51:34
 - **Release**: `v1.2.4 — Bat-chinh-xac-viewgroup-otp-input-container (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.2.3`)

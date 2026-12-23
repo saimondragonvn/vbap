@@ -186,7 +186,14 @@ class MuMuController:
         return ""
 
     def dump_ui_xml(self, serial: str) -> str:
-        self._adb(["shell", "uiautomator", "dump", "/sdcard/vbap_ui_dump.xml"], serial=serial, timeout=20)
+        # Remove previous dump first so a failed dump ('could not get idle state') NEVER returns stale XML
+        dump_out = self._adb(
+            ["shell", "rm -f /sdcard/vbap_ui_dump.xml; uiautomator dump /sdcard/vbap_ui_dump.xml"],
+            serial=serial,
+            timeout=20,
+        )
+        if "dumped to" not in dump_out.lower() or "error:" in dump_out.lower():
+            raise MuMuError(f"Không dump được UI hiện tại: {dump_out.strip()}")
         return self._adb(["shell", "cat", "/sdcard/vbap_ui_dump.xml"], serial=serial, timeout=15)
 
     @staticmethod
@@ -400,7 +407,14 @@ class MuMuController:
                     branch_note = "Không dump được UI → Fallback dán thẳng vào ô đang focus"
 
         clear_cmd = "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; " if needs_clear else ""
-        full_cmd = f"{tap_cmd}{clear_cmd}input text {safe_text}"
+        # For OTP digits, use hardware numeric keyevents (KEYCODE_0=7 .. KEYCODE_9=16)
+        # to bypass SogouIME composition and guarantee ReactEditText receives every digit.
+        if field_type == "otp" and re.fullmatch(r"\d{4,8}", text.strip()):
+            keycodes = " ".join(str(7 + int(d)) for d in text.strip())
+            type_cmd = f"input keyevent {keycodes}"
+        else:
+            type_cmd = f"input text {safe_text}"
+        full_cmd = f"{tap_cmd}{clear_cmd}{type_cmd}"
         self._adb(["shell", full_cmd], serial=instance.serial)
         return branch_note
 

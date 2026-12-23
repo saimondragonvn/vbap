@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import ssl
 import time
 import urllib.error
@@ -170,12 +171,19 @@ class HupSMSClient:
         safe_id = urllib.parse.quote(str(order_id), safe="")
         payload = self._get(f"check/{safe_id}")
         data = payload.get("data") or {}
+        raw_otp = data.get("otp")
+        sms_content = data.get("smsContent")
+        # Fallback: extract 4-8 digit OTP from smsContent if API left otp empty
+        if (not raw_otp) and sms_content:
+            m = re.search(r"\b(\d{4,8})\b", str(sms_content))
+            if m:
+                raw_otp = m.group(1)
         return OrderStatus(
             order_id=str(data.get("orderId", order_id)),
             phone=str(data.get("phone", "")),
             status=str(data.get("status", "pending")),
-            otp=data.get("otp"),
-            sms_content=data.get("smsContent"),
+            otp=str(raw_otp).strip() if raw_otp else None,
+            sms_content=sms_content,
             expiration=data.get("expiration"),
             is_voice_otp=bool(data.get("is_voice_otp", False)),
             audio_url=data.get("audio_url"),
