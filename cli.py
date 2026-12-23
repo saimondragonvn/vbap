@@ -144,6 +144,7 @@ def main() -> int:
             targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
             post_text = load_default_post_text(Path(args.post_file) if args.post_file else DEFAULT_POST_FILE)
             smart_cfg = SmartMacroConfig(
+                display_name=args.fullname if args.fullname is not None else cfg.default_fullname,
                 change_avatar=not args.no_avatar,
                 randomize_avatar=True,
                 company=args.company if args.company is not None else cfg.default_company,
@@ -195,6 +196,7 @@ def main() -> int:
                 auto_paste_otp=args.auto_paste_otp or args.macro_all,
                 post_otp_mode="none" if args.no_mmor else ("mmor" if args.mmor else "smart"),
                 smart_macro=SmartMacroConfig(
+                    display_name=args.fullname if args.fullname is not None else cfg.default_fullname,
                     change_avatar=not args.no_avatar,
                     randomize_avatar=True,
                     company=args.company if args.company is not None else cfg.default_company,

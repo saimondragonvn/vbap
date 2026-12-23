@@ -11,12 +11,13 @@ Tool tự động hóa **trọn vòng khép kín** chạy song song nhiều máy
 4. **Chờ OTP** (poll mỗi `1.5s`).
 5. **Dán OTP tức thì (~0.4s)**: Bỏ qua `uiautomator dump` bị treo trên màn đếm ngược, bấm thẳng `otp-input-container (450, 399)` + `input keyevent 7..16`.
 6. **Xác minh rời màn hình OTP**.
-7. **Smart Macro VBAP 5 pha (`vbap_smart_macro.py`)**:
-   - **7.1 Đổi ảnh đại diện**: `ProfileScreen` → `Đổi ảnh đại diện` → `Mở thư viện` → chọn ảnh (random/cố định) → `Thêm` → upload `↑`.
-   - **7.2 Cập nhật hồ sơ**: `...` → `Thông tin cá nhân` → `Doanh Nghiệp Khác` + `Hà Nội` → `Lưu`.
-   - **7.3 Đăng bài viết**: `NewsfeedScreen` → đính **ảnh số 5** trước → gõ bài thơ tiếng Việt UTF-8 từ `default_post.txt` → bấm `Đăng`.
-   - **7.4 Tìm user & thả bắp**: `SearchScreen` → gõ `VBAP_TARGET_USER` (`giahoai`) → bài mới nhất → nhấn giữ `Tặng bắp` `900ms` → bấm `Tặng 20 bắp`.
-   - **7.5 Đăng xuất → Vào làng → Tạo tài khoản**: `ProfileSettingScreen` → `Đăng xuất` → xác nhận `Đăng xuất` → `Vào làng` → `Đăng ký` → quay về đúng `RegisterScreen` cho vòng tiếp theo!
+7. **Smart Macro VBAP 6 pha (`vbap_smart_macro.py`)**:
+   - **7.1 Đặt tên & bỏ qua menu hồ sơ**: `UpdateDisplayNameScreen` → nhập tên → `Tiếp tục` → phát hiện overlay `Hoàn thiện hồ sơ` bằng raw RGBA `screencap` (0.15s) → bấm **`Bỏ qua` `(450, 1352)`**.
+   - **7.2 Đổi ảnh đại diện**: `ProfileScreen` → `Đổi ảnh đại diện` → `Mở thư viện` → chọn ảnh (random/cố định) → `Thêm` → upload `↑`.
+   - **7.3 Cập nhật hồ sơ**: `...` → `Thông tin cá nhân` → `Doanh Nghiệp Khác` + `Hà Nội` → `Lưu` → tự bấm nút xám **`(450, 1515)`** đóng bảng `Chúc mừng! Hoàn thành nhiệm vụ` #1.
+   - **7.4 Đăng bài viết**: `NewsfeedScreen` → cuộn lên đầu → xác minh mở `Bài viết mới` → đính **ảnh số 5** trước → gõ bài thơ tiếng Việt UTF-8 từ `default_post.txt` → chờ `1.5s` → bấm `Đăng` → tự bấm nút xám **`(450, 1515)`** đóng bảng `Chúc mừng! Hoàn thành nhiệm vụ` #2.
+   - **7.5 Tìm user & thả bắp**: `SearchScreen` → gõ `VBAP_TARGET_USER` (`giahoai`) → bài mới nhất → nhấn giữ `Tặng bắp` `900ms` → bấm `Tặng 20 bắp`.
+   - **7.6 Đăng xuất → Vào làng → Tạo tài khoản**: `ProfileSettingScreen` → `Đăng xuất` → xác nhận `Đăng xuất` → `Vào làng` → `Đăng ký` → quay về đúng `RegisterScreen` cho vòng tiếp theo!
 
 ## Cấu hình `.env`
 

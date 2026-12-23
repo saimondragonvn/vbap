@@ -2,6 +2,17 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.8.0] — 2026-12-23 22:16:15
+- **Release**: `v1.8.0 — Nang-cap-smart-macro-6-pha-day (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.7.0`)
+- **Summary**: Nang cap Smart Macro 6 pha day du: Dat ten -> Bo qua menu ho so -> AVT -> DN/Ha Noi/Luu -> Dang bai anh #5 -> Tu dong bam nut xam (450,1515) bo qua 2 bang nhiem vu -> Tha 20 bap giahoai -> Dang xuat/Vao lang/Tao TK
+- **Diff Stat**: `4 files changed, 242 insertions(+), 23 deletions(-)`
+- **Key Files**:
+- ~ `README.md` (modified)
+- ~ `cli.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.7.0] — 2026-12-23 21:58:30
 - **Release**: `v1.7.0 — Tong-hop-tron-goi-master-macro-vbap (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.6.0`)

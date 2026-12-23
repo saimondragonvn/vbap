@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import random
 import re
+import struct
+import subprocess
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -21,6 +23,10 @@ from typing import Callable
 from mumu_controller import MuMuController, MuMuError, MuMuInstance
 
 DEFAULT_POST_FILE = Path(__file__).resolve().parent / "default_post.txt"
+
+# Verified 900x1600 overlay dismiss points (animated popups block uiautomator dump)
+COMPLETE_PROFILE_SKIP_PT = (450, 1352)  # 'Bỏ qua' text inside 'Hoàn thiện hồ sơ của bạn'
+TASK_COMPLETE_CANCEL_PT = (450, 1515)   # Gray cancel/dismiss button on 'Chúc mừng!' modal
 
 POPUP_DISMISS_LABELS = (
     "Cho phép",
@@ -35,6 +41,7 @@ POPUP_DISMISS_LABELS = (
 
 @dataclass(frozen=True)
 class SmartMacroConfig:
+    display_name: str = ""  # used on UpdateDisplayNameScreen after OTP on brand-new accounts
     change_avatar: bool = True
     randomize_avatar: bool = True
     avatar_tile_index: int = 0  # used when randomize_avatar=False
@@ -229,17 +236,170 @@ class VBAPSmartMacro:
         raise MuMuError(f"Không đọc được giao diện UI: {last_err}")
 
     def _dismiss_popups(self, serial: str) -> bool:
+        # 1. Instant raw-RGBA detector for animated VBAP overlays (zero uiautomator hang!)
+        if self._check_and_tap_overlay(serial):
+            return True
+        # 2. Fallback XML check for standard system permission / dialog buttons
         try:
-            xml = self.mumu.dump_ui_xml(serial, timeout=5)
+            xml = self.mumu.dump_ui_xml(serial, timeout=4)
         except Exception:
             return False
         hit = _find_node_by_labels(xml, POPUP_DISMISS_LABELS, exact=True, min_y=200)
         if hit:
-            (x, y), lbl, _ = hit
+            (x, y), _lbl, _ = hit
             self.mumu.adb_tap(serial, x, y)
             time.sleep(0.5)
             return True
         return False
+
+    def _detect_overlay_popup(self, serial: str) -> str | None:
+        """
+        Instant (~0.15s) raw RGBA screencap classifier for VBAP's animated overlays
+        where `uiautomator dump` always hangs with 'could not get idle state'.
+        Returns: 'task_complete' | 'complete_profile' | None
+        """
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                [self.mumu.adb_path, "-s", serial, "exec-out", "screencap"],
+                capture_output=True,
+                timeout=6,
+                creationflags=creationflags,
+            )
+            raw = proc.stdout
+            if proc.returncode != 0 or len(raw) < 16:
+                return None
+            w, h, _fmt = struct.unpack_from("<III", raw, 0)
+            if w != 900 or h != 1600:
+                return None
+            expected_rgba = w * h * 4
+            if len(raw) == 16 + expected_rgba:
+                hdr = 16
+            elif len(raw) == 12 + expected_rgba:
+                hdr = 12
+            else:
+                return None
+
+            def px(x: int, y: int) -> tuple[int, int, int]:
+                i = hdr + (y * w + x) * 4
+                return raw[i], raw[i + 1], raw[i + 2]
+
+            tl, tr = px(60, 80), px(840, 80)
+            p_orange = px(450, 1386)
+            p_gray = px(450, 1515)
+            # 'Chúc mừng! Bạn đã hoàn thành nhiệm vụ' dark sunburst modal
+            if (
+                max(tl) < 55
+                and max(tr) < 55
+                and p_orange[0] > 210
+                and 75 <= p_orange[1] <= 215
+                and p_orange[2] < 65
+                and 45 <= p_gray[0] <= 115
+                and abs(p_gray[0] - p_gray[2]) < 25
+            ):
+                return "task_complete"
+
+            # 'Hoàn thiện hồ sơ của bạn' modal on top of NewsfeedScreen
+            p_blue = px(450, 1272)
+            p_white = px(450, 1352)
+            avg_tl = (tl[0] + tl[1] + tl[2]) / 3.0
+            avg_tr = (tr[0] + tr[1] + tr[2]) / 3.0
+            if (
+                35 <= avg_tl <= 165
+                and 35 <= avg_tr <= 165
+                and p_blue[0] < 120
+                and 95 <= p_blue[1] <= 200
+                and p_blue[2] > 200
+                and min(p_white) > 205
+            ):
+                return "complete_profile"
+        except Exception:
+            return None
+        return None
+
+    def _check_and_tap_overlay(self, serial: str) -> str | None:
+        kind = self._detect_overlay_popup(serial)
+        if kind == "task_complete":
+            self.mumu.adb_tap(serial, TASK_COMPLETE_CANCEL_PT[0], TASK_COMPLETE_CANCEL_PT[1])
+            time.sleep(0.65)
+            return kind
+        if kind == "complete_profile":
+            self.mumu.adb_tap(serial, COMPLETE_PROFILE_SKIP_PT[0], COMPLETE_PROFILE_SKIP_PT[1])
+            time.sleep(0.65)
+            return kind
+        return None
+
+    def dismiss_overlay_popups(
+        self,
+        serial: str,
+        max_wait: float = 4.0,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> list[str]:
+        """Poll quickly via raw RGBA screencap to dismiss 'Hoàn thiện hồ sơ' & 'Chúc mừng!' popups."""
+        dismissed: list[str] = []
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline:
+            if stop_check and stop_check():
+                break
+            kind = self._check_and_tap_overlay(serial)
+            if kind:
+                dismissed.append(kind)
+                # Give app a moment to reveal another stacked popup if any
+                deadline = max(deadline, time.monotonic() + 1.2)
+                continue
+            time.sleep(0.45)
+        return dismissed
+
+    def complete_display_name_onboarding(
+        self,
+        inst: MuMuInstance,
+        cfg: SmartMacroConfig,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> str:
+        """
+        Handle brand-new account post-OTP onboarding:
+        UpdateDisplayNameScreen -> enter display_name into 'newDisplayName' -> tap 'Tiếp tục' ->
+        wait for NewsfeedScreen -> dismiss 'Hoàn thiện hồ sơ của bạn' via 'Bỏ qua' (450, 1352).
+        Skips cleanly if the account is already past this screen.
+        """
+        serial = inst.serial
+        act = _activity_name(self.mumu.get_current_focus(serial))
+        parts: list[str] = []
+
+        if act == "UpdateDisplayNameScreen":
+            name = (cfg.display_name or "").strip() or "ngochuong"
+            input_pt = (450, 677)
+            next_pt = (450, 1488)
+            try:
+                xml = self.mumu.dump_ui_xml(serial, timeout=6)
+                node_info = self.mumu._find_node_by_resource_id(xml, "newDisplayName")
+                if node_info:
+                    input_pt = _center(node_info[0])
+                btn_next = _find_node_by_labels(xml, ("Tiếp tục",), exact=True, min_y=1200)
+                if btn_next:
+                    next_pt = btn_next[0]
+            except Exception:
+                pass
+
+            self.mumu.adb_tap(serial, input_pt[0], input_pt[1])
+            time.sleep(0.3)
+            self.mumu.input_unicode_text(inst, name)
+            time.sleep(0.45)
+            # Hide keyboard cleanly (full Activity, NOT a bottom sheet)
+            self.mumu._adb(["shell", "input", "keyevent", "111"], serial=serial)
+            time.sleep(0.35)
+            self.mumu.adb_tap(serial, next_pt[0], next_pt[1])
+            parts.append(f"Đặt tên='{name}' → Tiếp tục")
+
+            # Wait for NewsfeedScreen transition after submitting display name
+            self._wait_for_activity(serial, ("NewsfeedScreen", "ProfileScreen"), timeout=8.0, stop_check=stop_check)
+            time.sleep(0.8)
+
+        # Always check for 'Hoàn thiện hồ sơ của bạn' menu (or stray task-complete modal)
+        dismissed = self.dismiss_overlay_popups(serial, max_wait=3.5 if parts else 1.2, stop_check=stop_check)
+        if dismissed:
+            parts.append(f"Bỏ qua popup ({', '.join(dismissed)})")
+        return " | ".join(parts) if parts else "Đã qua bước đặt tên"
 
     def _wait_for_activity(
         self,
@@ -560,6 +720,10 @@ class VBAPSmartMacro:
                 )
                 if after_act in ("ProfileSettingScreen", "ProfileScreen"):
                     notes.append("Đã Lưu hồ sơ")
+                    # Dismiss 'Chúc mừng! Điền đầy đủ thông tin (+10 bắp)' gray cancel button (450, 1515)
+                    dismissed = self.dismiss_overlay_popups(serial, max_wait=4.0, stop_check=stop_check)
+                    if dismissed:
+                        notes.append(f"Bỏ qua popup ({', '.join(dismissed)})")
                 else:
                     notes.append("Đã bấm Lưu (kiểm tra lỗi nếu còn trên form)")
             else:
@@ -612,9 +776,33 @@ class VBAPSmartMacro:
         if not self._goto_newsfeed(inst, stop_check=stop_check):
             raise MuMuError("Không quay về được trang chủ (NewsfeedScreen) để đăng bài.")
 
-        # 1. Tap composer bar on NewsfeedScreen
-        self.mumu.adb_tap(serial, 450, 980)
-        time.sleep(1.1)
+        # Dismiss any stray overlay popup before tapping composer bar
+        self.dismiss_overlay_popups(serial, max_wait=1.2, stop_check=stop_check)
+
+        # 1. Scroll gently to top so 'Đăng gì đó để kiếm thêm bắp nào' sits at (450, 980),
+        #    then tap and verify the 'Bài viết mới' bottom sheet actually opened!
+        composer_opened = False
+        for attempt in range(3):
+            if attempt > 0:
+                self.mumu.adb_swipe(serial, 450, 420, 450, 1380, 220)
+                time.sleep(0.6)
+            self.mumu.adb_tap(serial, 450, 980)
+            time.sleep(1.1)
+            try:
+                c_xml = self.mumu.dump_ui_xml(serial, timeout=5)
+                if "Bài viết mới" in c_xml or "Nhập nội dung" in c_xml:
+                    composer_opened = True
+                    break
+                # Accidentally opened photo viewer / wrong screen -> press back safely
+                if "Bài viết mới" not in c_xml and "Khám phá" not in c_xml:
+                    self.mumu.adb_tap(serial, 68, 104)
+                    time.sleep(0.6)
+            except Exception:
+                # If composer opened and cursor blinks immediately, proceed cleanly
+                composer_opened = True
+                break
+        if not composer_opened:
+            raise MuMuError("Không mở được khung 'Bài viết mới' trên trang chủ.")
 
         # 2. Tap gallery photo icon at bottom toolbar [32,1416][98,1472] BEFORE keyboard opens
         self.mumu.adb_tap(serial, 65, 1444)
@@ -660,15 +848,31 @@ class VBAPSmartMacro:
         self.mumu.adb_tap(serial, 450, 420)
         time.sleep(0.35)
         self.mumu.input_unicode_text(inst, post_text)
-        time.sleep(0.9)
+        # Give app enough time to validate >=60 chars + hashtag + photo so 'Đăng' enables cleanly
+        time.sleep(1.5)
 
         if stop_check and stop_check():
             return "Đã dừng trước khi bấm Đăng"
 
-        # 6. Tap 'Đăng' top-right (visible even while keyboard is open!)
+        # 6. Tap 'Đăng' top-right (807, 152); retry once if composer stayed open
         self.mumu.adb_tap(serial, 807, 152)
-        time.sleep(3.5)
-        return f"Đã đăng bài + ảnh #{cfg.post_image_number}"
+        time.sleep(2.0)
+        # If task-complete popup didn't appear and composer still shows 'Bài viết mới', tap Đăng once more
+        if not self._detect_overlay_popup(serial):
+            try:
+                chk_xml = self.mumu.dump_ui_xml(serial, timeout=4)
+                if "Bài viết mới" in chk_xml:
+                    self.mumu.adb_tap(serial, 807, 152)
+                    time.sleep(2.0)
+            except Exception:
+                pass
+
+        # 7. Dismiss 'Chúc mừng! Đăng bài lần đầu tiên (+10 bắp)' gray cancel button (450, 1515)
+        dismissed = self.dismiss_overlay_popups(serial, max_wait=4.5, stop_check=stop_check)
+        note = f"Đã đăng bài + ảnh #{cfg.post_image_number}"
+        if dismissed:
+            note += f" | Bỏ qua popup ({', '.join(dismissed)})"
+        return note
 
     def _goto_search_screen(
         self,
@@ -944,16 +1148,27 @@ class VBAPSmartMacro:
         on_step: Callable[[str], None] | None = None,
     ) -> str:
         """
-        Execute unified VBAP Smart Macro:
-        1) Change Avatar  2) Company & Location + Save  3) Post poem + photo #N
-        4) Search target user & drop N corn  5) Logout -> Vào làng -> Tạo tài khoản (RegisterScreen)
+        Execute unified 6-phase VBAP Smart Macro:
+        1) Set display name (UpdateDisplayNameScreen) + 'Tiếp tục' + skip 'Hoàn thiện hồ sơ' ('Bỏ qua')
+        2) Change Avatar
+        3) Company & Location + 'Lưu' + dismiss 'Chúc mừng!' task popup (gray button)
+        4) Post poem + photo #N + dismiss 'Chúc mừng!' task popup (gray button)
+        5) Search target user & drop N corn on newest post
+        6) Logout -> Vào làng -> Tạo tài khoản (RegisterScreen)
         """
         self.mumu.connect(inst)
         results: list[str] = []
 
+        if on_step:
+            on_step("Smart Macro [1/6]: Đặt tên & bỏ qua menu hồ sơ...")
+        results.append(self.complete_display_name_onboarding(inst, cfg, stop_check=stop_check))
+
+        if stop_check and stop_check():
+            return "Đã dừng Smart Macro"
+
         if cfg.change_avatar:
             if on_step:
-                on_step("Smart Macro [1/5]: Đang đổi ảnh đại diện...")
+                on_step("Smart Macro [2/6]: Đang đổi ảnh đại diện...")
             results.append(self.change_avatar(inst, cfg, stop_check=stop_check))
 
         if stop_check and stop_check():
@@ -961,7 +1176,7 @@ class VBAPSmartMacro:
 
         if cfg.company.strip() or cfg.location.strip():
             if on_step:
-                on_step("Smart Macro [2/5]: Chọn doanh nghiệp & địa điểm...")
+                on_step("Smart Macro [3/6]: Chọn doanh nghiệp, địa điểm & Lưu...")
             results.append(self.update_company_and_location(inst, cfg, stop_check=stop_check))
 
         if stop_check and stop_check():
@@ -969,7 +1184,7 @@ class VBAPSmartMacro:
 
         if cfg.create_post and cfg.post_text.strip():
             if on_step:
-                on_step(f"Smart Macro [3/5]: Đăng bài + ảnh #{cfg.post_image_number}...")
+                on_step(f"Smart Macro [4/6]: Đăng bài + ảnh #{cfg.post_image_number}...")
             results.append(self.create_post(inst, cfg, stop_check=stop_check))
 
         if stop_check and stop_check():
@@ -977,7 +1192,7 @@ class VBAPSmartMacro:
 
         if cfg.drop_corn and cfg.target_user.strip():
             if on_step:
-                on_step(f"Smart Macro [4/5]: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
+                on_step(f"Smart Macro [5/6]: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
             results.append(self.drop_corn_on_user(inst, cfg, stop_check=stop_check))
 
         if stop_check and stop_check():
@@ -985,7 +1200,7 @@ class VBAPSmartMacro:
 
         if cfg.logout_and_recreate:
             if on_step:
-                on_step("Smart Macro [5/5]: Đăng xuất → Vào làng → Tạo tài khoản...")
+                on_step("Smart Macro [6/6]: Đăng xuất → Vào làng → Tạo tài khoản...")
             results.append(self.logout_and_open_register(inst, stop_check=stop_check))
 
         return " | ".join(results) if results else "Smart Macro hoàn tất"

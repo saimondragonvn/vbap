@@ -525,6 +525,7 @@ class VBAPHupSMSApp(tk.Tk):
         except ValueError:
             corn_amt = 20
         return SmartMacroConfig(
+            display_name=self.fullname_var.get().strip(),
             change_avatar=self.smart_avatar_var.get(),
             randomize_avatar=self.smart_rand_avatar_var.get(),
             company=self.company_var.get().strip(),
