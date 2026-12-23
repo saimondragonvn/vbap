@@ -2,6 +2,16 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.9.3] — 2026-12-23 23:00:12
+- **Release**: `v1.9.3 — Tang-do-on-dinh-chay-nhieu-may (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.9.2`)
+- **Summary**: Tang do on dinh chay nhieu may ao MuMu: ADB auto-reconnect + khoa theo serial, khoa RPC MuMuManager, khoa/bo tranh clip.exe, stagger khoi dong 1.8s, tu khoi phuc loi VM tam trong vong lap va reset co is_error
+- **Diff Stat**: `3 files changed, 147 insertions(+), 41 deletions(-)`
+- **Key Files**:
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.9.2] — 2026-12-23 22:48:17
 - **Release**: `v1.9.2 — Fix-loi-app-chua-kip-cong-du (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.9.1`)

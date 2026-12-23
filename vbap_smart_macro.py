@@ -291,14 +291,14 @@ class VBAPSmartMacro:
     def __init__(self, mumu: MuMuController):
         self.mumu = mumu
 
-    def _safe_dump(self, serial: str, retries: int = 3, timeout: int = 8) -> str:
+    def _safe_dump(self, serial: str, retries: int = 4, timeout: int = 10) -> str:
         last_err: Exception | None = None
-        for _ in range(retries):
+        for attempt in range(retries):
             try:
                 return self.mumu.dump_ui_xml(serial, timeout=timeout)
             except Exception as exc:
                 last_err = exc
-                time.sleep(0.4)
+                time.sleep(0.4 + attempt * 0.25)
         raise MuMuError(f"Không đọc được giao diện UI: {last_err}")
 
     def _dismiss_popups(self, serial: str) -> bool:

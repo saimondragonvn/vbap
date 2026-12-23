@@ -52,6 +52,7 @@ class MacroOptions:
     poll_interval: float = 1.2
     max_wait_seconds: int = 240
     rent_stagger_seconds: float = 0.35
+    instance_stagger_seconds: float = 1.8
     loops: int = 1
     infinite_loop: bool = False
     loop_delay_seconds: float = 1.0
@@ -82,6 +83,7 @@ class MultiMuMuMacroRunner:
         self._used_phones: set[str] = set()
         self.states: dict[str, EmulatorJobState] = {}
         self._threads: list[threading.Thread] = []
+        self._batch_size: int = 1
 
     def _emit_log(self, msg: str) -> None:
         if self.on_log:
@@ -99,16 +101,19 @@ class MultiMuMuMacroRunner:
         return any(t.is_alive() for t in self._threads)
 
     def start_batch(self, instances: list[MuMuInstance], options: MacroOptions) -> None:
-        """Start parallel macro threads — one dedicated phone number per MuMu instance."""
+        """Start parallel macro threads — staggered launch avoids multi-VM CPU/ADB spikes."""
         self._stop_event.clear()
         self._threads = []
-        for inst in instances:
-            st = EmulatorJobState(instance=inst, phase="Đang khởi chạy...")
+        self._batch_size = max(1, len(instances))
+        for idx, inst in enumerate(instances):
+            start_delay = idx * max(0.0, float(options.instance_stagger_seconds))
+            init_phase = f"Chờ khởi động ({start_delay:.1f}s)..." if start_delay > 0 else "Đang khởi chạy..."
+            st = EmulatorJobState(instance=inst, phase=init_phase)
             self.states[inst.name] = st
             self._emit_state(st)
             t = threading.Thread(
                 target=self._run_single_emulator,
-                args=(inst, options),
+                args=(inst, options, start_delay),
                 daemon=True,
                 name=f"macro-{inst.name}",
             )
@@ -138,12 +143,18 @@ class MultiMuMuMacroRunner:
             )
             return order
 
-    def _run_single_emulator(self, inst: MuMuInstance, options: MacroOptions) -> None:
+    def _run_single_emulator(self, inst: MuMuInstance, options: MacroOptions, start_delay: float = 0.0) -> None:
         st = self.states[inst.name]
         infinite = bool(options.infinite_loop)
         max_loops = max(1, int(options.loops))
         loop_idx = 0
         try:
+            if start_delay > 0 and self._stop_event.wait(start_delay):
+                st.phase = "Đã dừng"
+                st.is_done = True
+                self._emit_state(st)
+                return
+
             while True:
                 if self._stop_event.is_set():
                     st.phase = "Đã dừng"
@@ -156,6 +167,7 @@ class MultiMuMuMacroRunner:
                     break
 
                 loop_tag = f"[Vòng {loop_idx}/∞] " if infinite else (f"[Vòng {loop_idx}/{max_loops}] " if max_loops > 1 else "")
+                st.is_error = False
                 if infinite or max_loops > 1:
                     self._emit_log(
                         f"[{inst.name}] === BẮT ĐẦU VÒNG {loop_idx}/{'∞' if infinite else max_loops} ==="
@@ -174,7 +186,19 @@ class MultiMuMuMacroRunner:
                     self._emit_log(f"[{inst.name}] {loop_tag}LỖI API: {api_exc}")
                     if not infinite and loop_idx >= max_loops:
                         break
-                    if self._stop_event.wait(max(0.5, options.loop_delay_seconds)):
+                    if self._stop_event.wait(max(1.0, options.loop_delay_seconds)):
+                        break
+                    continue
+                except MuMuError as vm_exc:
+                    # Transient ADB/UI glitch under multi-VM load -> log, reconnect, recover next loop
+                    st.phase = f"{loop_tag}LỖI VM (sẽ thử lại)" if (infinite or loop_idx < max_loops) else f"{loop_tag}LỖI VM"
+                    st.note = str(vm_exc)
+                    st.is_error = True
+                    self._emit_state(st)
+                    self._emit_log(f"[{inst.name}] {loop_tag}LỖI VM: {vm_exc}")
+                    if not infinite and loop_idx >= max_loops:
+                        break
+                    if self._stop_event.wait(max(2.0, options.loop_delay_seconds)):
                         break
                     continue
 
@@ -201,6 +225,13 @@ class MultiMuMuMacroRunner:
             st.is_done = True
             self._emit_state(st)
             self._emit_log(f"[{inst.name}] LỖI: {exc}")
+        except Exception as exc:
+            st.phase = "LỖI"
+            st.note = f"{type(exc).__name__}: {exc}"
+            st.is_error = True
+            st.is_done = True
+            self._emit_state(st)
+            self._emit_log(f"[{inst.name}] LỖI KHÔNG MONG ĐỢI: {type(exc).__name__}: {exc}")
 
     def _run_one_cycle(
         self,
@@ -243,6 +274,7 @@ class MultiMuMuMacroRunner:
             field_type="phone",
             clear_first=True,
             bring_to_front=False,
+            copy_clipboard=False,
         )
         st.note = paste_note
         self._emit_log(f"[{inst.name}] {loop_tag}Dán SĐT [{phone_input}] — {paste_note}")
@@ -301,7 +333,8 @@ class MultiMuMuMacroRunner:
             return "NO_OTP"
 
         st.otp = final_status.otp
-        copy_to_windows_clipboard(final_status.otp)
+        if self._batch_size == 1 or not options.auto_paste_otp:
+            copy_to_windows_clipboard(final_status.otp)
         self._emit_log(f"[{inst.name}] {loop_tag}NHẬN OTP: {final_status.otp} ({final_status.sms_content or ''})")
         if options.auto_paste_otp:
             st.phase = f"{loop_tag}5. Đang dán OTP..."
@@ -313,6 +346,7 @@ class MultiMuMuMacroRunner:
                 field_type="otp",
                 clear_first=False,
                 bring_to_front=False,
+                copy_clipboard=False,
             )
             st.note = f"OTP {final_status.otp} — {otp_note}"
             self._emit_log(f"[{inst.name}] {loop_tag}Đã dán OTP [{final_status.otp}] — {otp_note}")

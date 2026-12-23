@@ -6,6 +6,7 @@ import ctypes
 import json
 import re
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -87,17 +88,21 @@ def format_phone_for_input(phone: str, strip_leading_zero: bool = False) -> str:
     return digits
 
 
+_CLIPBOARD_LOCK = threading.Lock()
+
+
 def copy_to_windows_clipboard(text: str) -> None:
-    """Copy text to Windows clipboard using clip.exe."""
+    """Copy text to Windows clipboard using clip.exe (serialized against multi-VM races)."""
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
-        ["clip"],
-        input=text,
-        text=True,
-        encoding="utf-8",
-        creationflags=creationflags,
-        check=False,
-    )
+    with _CLIPBOARD_LOCK:
+        subprocess.run(
+            ["clip"],
+            input=text,
+            text=True,
+            encoding="utf-8",
+            creationflags=creationflags,
+            check=False,
+        )
 
 
 def focus_mumu_window(main_wnd_hex: str) -> bool:
@@ -119,15 +124,44 @@ def focus_mumu_window(main_wnd_hex: str) -> bool:
 class MuMuController:
     """Controls MuMuPlayer 12 instances through MuMuManager.exe and adb.exe."""
 
+    _TRANSIENT_ADB_HINTS = (
+        "not found",
+        "device offline",
+        "closed",
+        "reset by peer",
+        "broken pipe",
+        "protocol fault",
+        "no devices",
+        "more than one",
+        "cannot connect",
+    )
+
     def __init__(self, adb_path: str, mumu_manager_path: str):
         self.adb_path = adb_path
         self.mumu_manager_path = mumu_manager_path
+        # Global lock for MuMuManager.exe RPC calls so concurrent VMs never collide
+        self._rpc_lock = threading.Lock()
+        # Per-serial locks so two operations never race on the SAME VM (different VMs still run in parallel!)
+        self._serial_locks_guard = threading.Lock()
+        self._serial_locks: dict[str, threading.Lock] = {}
+
+    def _get_serial_lock(self, serial: str) -> threading.Lock:
+        with self._serial_locks_guard:
+            lock = self._serial_locks.get(serial)
+            if lock is None:
+                lock = threading.Lock()
+                self._serial_locks[serial] = lock
+            return lock
 
     def list_instances(self, only_running: bool = False) -> list[MuMuInstance]:
         if not Path(self.mumu_manager_path).exists():
             raise MuMuError(f"Không tìm thấy MuMuManager.exe tại: {self.mumu_manager_path}")
 
-        res = _run_hidden([self.mumu_manager_path, "info", "-v", "all"], timeout=15)
+        with self._rpc_lock:
+            try:
+                res = _run_hidden([self.mumu_manager_path, "info", "-v", "all"], timeout=15)
+            except subprocess.TimeoutExpired as exc:
+                raise MuMuError("MuMuManager info bị quá thời gian (timeout)") from exc
         if res.returncode != 0:
             raise MuMuError(f"MuMuManager lỗi: {res.stderr.strip() or res.stdout.strip()}")
 
@@ -158,16 +192,45 @@ class MuMuController:
             )
         return sorted(instances, key=lambda x: (not x.is_started, int(x.index) if x.index.isdigit() else 999))
 
-    def _adb(self, args: list[str], serial: str | None = None, timeout: int = 15) -> str:
+    def _adb(
+        self,
+        args: list[str],
+        serial: str | None = None,
+        timeout: int = 15,
+        _retry: bool = True,
+    ) -> str:
         if not Path(self.adb_path).exists():
             raise MuMuError(f"Không tìm thấy adb.exe tại: {self.adb_path}")
         cmd = [self.adb_path]
         if serial:
             cmd.extend(["-s", serial])
         cmd.extend(args)
-        res = _run_hidden(cmd, timeout=timeout)
+
+        def _exec() -> subprocess.CompletedProcess[str]:
+            return _run_hidden(cmd, timeout=timeout)
+
+        try:
+            if serial:
+                with self._get_serial_lock(serial):
+                    res = _exec()
+            else:
+                res = _exec()
+        except subprocess.TimeoutExpired as exc:
+            raise MuMuError(f"ADB timeout ({timeout}s) khi chạy: {' '.join(args)}") from exc
+
         if res.returncode != 0:
-            raise MuMuError(f"ADB lỗi ({' '.join(args)}): {res.stderr.strip() or res.stdout.strip()}")
+            err_msg = (res.stderr.strip() or res.stdout.strip())
+            low_err = err_msg.lower()
+            # Auto-reconnect & retry ONCE on transient multi-VM ADB disconnects
+            if _retry and serial and args[:1] != ["connect"] and any(h in low_err for h in self._TRANSIENT_ADB_HINTS):
+                with self._get_serial_lock(serial):
+                    try:
+                        _run_hidden([self.adb_path, "connect", serial], timeout=8)
+                    except Exception:
+                        pass
+                time.sleep(0.35)
+                return self._adb(args, serial=serial, timeout=timeout, _retry=False)
+            raise MuMuError(f"ADB lỗi ({' '.join(args)}): {err_msg}")
         return res.stdout
 
     def connect(self, instance: MuMuInstance) -> str:
@@ -349,17 +412,20 @@ class MuMuController:
         field_type: str = "phone",  # "phone" | "otp"
         clear_first: bool = True,
         bring_to_front: bool = True,
+        copy_clipboard: bool = True,
     ) -> str:
         """
         Switch to MuMu, connect ADB, locate/focus input, and type the text.
         Optimized to batch tap + input text into a single adb shell call.
+        Set copy_clipboard=False in multi-VM batches to avoid Windows clip.exe races.
         """
         self.connect(instance)
         if bring_to_front and instance.main_wnd:
             focus_mumu_window(instance.main_wnd)
             time.sleep(0.1)
 
-        copy_to_windows_clipboard(text)
+        if copy_clipboard:
+            copy_to_windows_clipboard(text)
 
         safe_text = self._escape_adb_text(text)
         tap_cmd = ""
@@ -791,28 +857,34 @@ class MuMuController:
     def input_unicode_text(self, instance: MuMuInstance, text: str) -> None:
         """
         Inject Unicode / Vietnamese / multi-line text using MuMuManager's native `input_text` tool cmd.
+        Serialized via _rpc_lock + 1 retry so simultaneous VMs NEVER collide inside MuMu RPC.
         Falls back to ADB `input text` for plain ASCII if MuMuManager is unavailable.
         """
         if not text:
             return
         if Path(self.mumu_manager_path).exists() and instance.index != "":
-            res = _run_hidden(
-                [
-                    self.mumu_manager_path,
-                    "control",
-                    "-v",
-                    instance.index,
-                    "tool",
-                    "cmd",
-                    "--cmd",
-                    "input_text",
-                    "--text",
-                    text,
-                ],
-                timeout=15,
-            )
-            if res.returncode == 0:
-                return
+            cmd = [
+                self.mumu_manager_path,
+                "control",
+                "-v",
+                instance.index,
+                "tool",
+                "cmd",
+                "--cmd",
+                "input_text",
+                "--text",
+                text,
+            ]
+            for attempt in range(2):
+                with self._rpc_lock:
+                    try:
+                        res = _run_hidden(cmd, timeout=15)
+                        if res.returncode == 0:
+                            return
+                    except subprocess.TimeoutExpired:
+                        pass
+                if attempt == 0:
+                    time.sleep(0.3)
         # Fallback for plain ASCII
         self._adb(["shell", "input", "text", self._escape_adb_text(text)], serial=instance.serial)
 
