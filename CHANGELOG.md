@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.2] — 2026-12-23 20:38:34
+- **Release**: `v1.2.2 — Sua-loi-khong-dien-ho-ten-do (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.2.1`)
+- **Summary**: Sua loi khong dien Ho ten do modal dong cham va chuan hoa toa do vuot nam sinh <2006 cho ca vbap1/vbap2
+- **Diff Stat**: `1 file changed, 34 insertions(+), 18 deletions(-)`
+- **Key Files**:
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.2.1] — 2026-12-23 20:32:02
 - **Release**: `v1.2.1 — Tang-toc-do-dien-form-gap-8 (2026-12-23)`
 - **Level / Type**: `PATCH` / `perf` (from `v1.2.0`)

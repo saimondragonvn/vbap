@@ -570,9 +570,11 @@ class MuMuController:
 
     def select_dob_fast_under_year(self, serial: str, xml_text: str, max_year: int = 2005) -> str:
         """
-        Ultra-fast DOB picker (~0.9s): keeps default Day/Month and does 1 fast fling
-        on the Year column so the birth year is < 2006 (typically ~1995-2004).
-        Skips completely if register-dob already holds a valid date with year <= max_year.
+        Ultra-fast DOB picker (~1.2s): keeps default Day/Month and flings Year column
+        so birth year is strictly <= max_year (< 2006).
+        - If current year is already 1950..max_year: skip (0s).
+        - If current year > max_year (e.g. 2010/2026): swipe DOWN to decrease year.
+        - If empty (dd/mm/yyyy, picker starts at 1900): swipe UP gently to land ~1990-2003.
         """
         found = self._find_node_by_resource_id(xml_text, "register-dob")
         if not found:
@@ -580,19 +582,25 @@ class MuMuController:
         (x1, y1, x2, y2), current_dob = found
 
         m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", current_dob.strip())
-        if m and 1950 <= int(m.group(3)) <= max_year:
+        cur_year = int(m.group(3)) if m else None
+        if cur_year is not None and 1950 <= cur_year <= max_year:
             return f"Ngày sinh OK ({current_dob})"
 
         icon_x = min(860, x2 + 32)
         icon_y = (y1 + y2) // 2
-        # Single batched shell command: open picker -> 1 fast fling on Year col (x=763) -> tap 'Xong' (807, 1032)
+        # VBAP DatePicker defaults to ~2010 (16yo). Swipe DOWN inside Year ScrollView [1056..1560]
+        # to jump ~8-12 years earlier (e.g. 2010 -> ~1998-2003).
+        # Tap both y=984 and y=1032 for 'Xong' (covers both nav-bar hidden and shown layouts;
+        # underneath is non-clickable whitespace/label so extra tap is harmless).
         batch = (
             f"input tap {icon_x} {icon_y}; "
+            "sleep 0.45; "
+            "input swipe 763 1160 763 1560 120; "
             "sleep 0.35; "
-            "input swipe 763 1540 763 920 80; "
-            "sleep 0.25; "
+            "input tap 807 984; "
+            "sleep 0.1; "
             "input tap 807 1032; "
-            "sleep 0.2"
+            "sleep 0.4"
         )
         self._adb(["shell", batch], serial=serial)
         return "Ngày sinh nhanh (<2006)"
@@ -605,20 +613,16 @@ class MuMuController:
         password: str,
     ) -> str:
         """
-        Ultra-fast auto-fill for VBAP RegisterScreen (~3-4 seconds total):
-        1 single UI XML dump -> fast Year-only DOB (<2006) -> 1 batched ADB shell for Name + Pass + ConfirmPass.
+        Fast & reliable auto-fill for VBAP RegisterScreen:
+        1) Fill Name + Password + Confirm Password FIRST (no DatePicker modal closing to swallow taps).
+        2) Hide keyboard once -> Fast Year-only DOB (<2006) -> Wait 0.45s for modal close.
         """
         self.connect(instance)
         xml_text = self.dump_ui_xml(instance.serial)
 
         done_parts: list[str] = []
 
-        # 1. Fast DOB FIRST while keyboard is closed (0.0s if already <2006, ~0.9s if empty)
-        if dob:
-            dob_note = self.select_dob_fast_under_year(instance.serial, xml_text, max_year=2005)
-            done_parts.append(dob_note)
-
-        # 2. Batch Name + Password + Confirm Password into ONE single `adb shell` call
+        # 1. Batch Name + Password + Confirm Password FIRST (clean screen, no modal overlay)
         shell_cmds: list[str] = []
         placeholders = {
             "register-fullname": "nhập họ và tên",
@@ -637,17 +641,29 @@ class MuMuController:
             if not node_info:
                 continue
             (x1, y1, x2, y2), cur_text = node_info
-            # Skip fullname if already matches exact target
+            # Skip already-filled password dots or exact matching fullname
             if rid == "register-fullname" and cur_text == val:
+                done_parts.append(f"{label} (giữ)")
+                continue
+            if rid in ("register-password", "register-confirm-password") and cur_text and set(cur_text) <= {"•", "*"} and len(cur_text) == len(val):
                 done_parts.append(f"{label} (giữ)")
                 continue
             cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
             is_empty = (not cur_text) or (cur_text.strip().lower() == placeholders.get(rid, ""))
             clear_part = "" if is_empty else "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; "
-            shell_cmds.append(f"input tap {cx} {cy}; sleep 0.12; {clear_part}input text {self._escape_adb_text(val)}; sleep 0.1")
+            shell_cmds.append(
+                f"input tap {cx} {cy}; sleep 0.25; {clear_part}input text {self._escape_adb_text(val)}; sleep 0.15"
+            )
             done_parts.append(label)
 
         if shell_cmds:
             self._adb(["shell", "; ".join(shell_cmds)], serial=instance.serial, timeout=20)
+            # Dismiss keyboard once before opening DatePicker
+            self._adb(["shell", "input keyevent 111; sleep 0.25"], serial=instance.serial)
+
+        # 2. Fast DOB (<2006) AFTER text fields so modal close never swallows fullname tap
+        if dob:
+            dob_note = self.select_dob_fast_under_year(instance.serial, xml_text, max_year=2005)
+            done_parts.append(dob_note)
 
         return " | ".join(done_parts) if done_parts else "Không điền trường nào"
