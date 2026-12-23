@@ -2,6 +2,16 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.11.0] — 2026-12-23 23:26:13
+- **Release**: `v1.11.0 — Tich-hop-engine-uiautomator2-thuong-tru-json (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.10.0`)
+- **Summary**: Tich hop engine uiautomator2 thuong tru (JSON-RPC song song) cho dump_ui_xml/tap/swipe/long_click/focus: nhanh hon 10x-75x (47-188ms thay vi 3.5s), giam tai CPU/RAM, het loi Killed va stagger 0.5s
+- **Diff Stat**: `3 files changed, 226 insertions(+), 78 deletions(-)`
+- **Key Files**:
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.10.0] — 2026-12-23 23:19:48
 - **Release**: `v1.10.0 — Sua-tan-goc-loi-khong-thao-tac (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.9.3`)

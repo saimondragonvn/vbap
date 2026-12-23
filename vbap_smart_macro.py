@@ -409,14 +409,14 @@ class VBAPSmartMacro:
     def __init__(self, mumu: MuMuController):
         self.mumu = mumu
 
-    def _safe_dump(self, serial: str, retries: int = 3, timeout: int = 12, compressed: bool = True) -> str:
+    def _safe_dump(self, serial: str, retries: int = 3, timeout: int = 12, compressed: bool = False) -> str:
         return self.mumu.dump_ui_xml(serial, timeout=timeout, retries=retries, compressed=compressed)
 
     def _tap_back_button(self, serial: str, *, allow_keyevent: bool = True) -> None:
         """Tap the actual top-left Back button node via XML (falls back to hardware BACK on sub-screens)."""
         w, h = self.mumu.get_screen_size(serial)
         try:
-            xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=2, compressed=True)
+            xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=2, compressed=False)
             pt = _find_clickable_in_rect(
                 xml,
                 0,
@@ -437,52 +437,50 @@ class VBAPSmartMacro:
             raise MuMuError("Không tìm thấy nút Quay lại trên màn hình.")
 
     def _tap_bottom_tab(self, serial: str, which: str) -> None:
-        """Tap 'home' or 'profile' tab using live XML (tries compressed then full XML before structural fallback)."""
+        """Tap 'home' or 'profile' tab using live full XML (returns exact tab labels in ~0.1-0.5s via u2)."""
         w, h = self.mumu.get_screen_size(serial)
-        for compressed in (True, False):
-            try:
-                xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=1, compressed=compressed)
-                pt = _find_bottom_tab_point(xml, which, w, h)
-                if pt:
-                    self.mumu.adb_tap(serial, pt[0], pt[1])
-                    return
-            except Exception:
-                pass
+        try:
+            xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=2, compressed=False)
+            pt = _find_bottom_tab_point(xml, which, w, h)
+            if pt:
+                self.mumu.adb_tap(serial, pt[0], pt[1])
+                return
+        except Exception:
+            pass
         # Last resort only when RN Newsfeed overlays omit the tab bar from AccessibilityNodeInfo
         tx = int(w * (1 / 12)) if which == "home" else int(w * (11 / 12))
         ty = int(h * 0.962)
         self.mumu.adb_tap(serial, tx, ty)
 
     def _tap_profile_menu_button(self, serial: str) -> None:
-        """Locate and tap the '...' settings menu icon on ProfileScreen via live XML."""
+        """Locate and tap the '...' settings menu icon on ProfileScreen via live full XML."""
         w, h = self.mumu.get_screen_size(serial)
-        for compressed in (True, False):
-            try:
-                xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=1, compressed=compressed)
-                hit = _find_node_by_labels(
-                    xml,
-                    ("Cài đặt", "Tùy chọn", "Menu", "Khác", "Thêm"),
-                    exact=False,
-                    require_clickable=True,
-                    min_y=int(h * 0.15),
-                    max_y=int(h * 0.50),
-                )
-                if hit:
-                    self.mumu.adb_tap(serial, hit[0][0], hit[0][1])
-                    return
-                pt = _find_clickable_in_rect(
-                    xml,
-                    int(w * 0.78),
-                    int(h * 0.25),
-                    w,
-                    int(h * 0.45),
-                    prefer="right",
-                )
-                if pt:
-                    self.mumu.adb_tap(serial, pt[0], pt[1])
-                    return
-            except Exception:
-                pass
+        try:
+            xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=2, compressed=False)
+            hit = _find_node_by_labels(
+                xml,
+                ("Cài đặt", "Tùy chọn", "Menu", "Khác", "Thêm"),
+                exact=False,
+                require_clickable=True,
+                min_y=int(h * 0.15),
+                max_y=int(h * 0.50),
+            )
+            if hit:
+                self.mumu.adb_tap(serial, hit[0][0], hit[0][1])
+                return
+            pt = _find_clickable_in_rect(
+                xml,
+                int(w * 0.78),
+                int(h * 0.25),
+                w,
+                int(h * 0.45),
+                prefer="right",
+            )
+            if pt:
+                self.mumu.adb_tap(serial, pt[0], pt[1])
+                return
+        except Exception:
+            pass
         raise MuMuError("Không tìm thấy nút menu cài đặt ('...') trên trang Hồ sơ.")
 
     def _dismiss_popups(self, serial: str) -> bool:
@@ -602,7 +600,7 @@ class VBAPSmartMacro:
                 # Give app a short moment to reveal another stacked popup if any
                 deadline = max(deadline, time.monotonic() + 0.8)
                 continue
-            time.sleep(0.25)
+            time.sleep(0.18)
         return dismissed
 
     def complete_display_name_onboarding(
@@ -673,7 +671,7 @@ class VBAPSmartMacro:
             act = _activity_name(self.mumu.get_current_focus(serial))
             if act in targets:
                 return act
-            time.sleep(0.22)
+            time.sleep(0.15)
         return _activity_name(self.mumu.get_current_focus(serial))
 
     def _wait_for_label(
@@ -704,7 +702,7 @@ class VBAPSmartMacro:
                     return found[0], found[1], xml
             except Exception:
                 pass
-            time.sleep(0.25)
+            time.sleep(0.15)
         return None
 
     def _goto_profile_screen(
@@ -1251,19 +1249,18 @@ class VBAPSmartMacro:
                 self.mumu.adb_swipe(serial, w // 2, int(h * 0.28), w // 2, int(h * 0.80), 220)
                 time.sleep(0.5)
                 search_pt: tuple[int, int] | None = None
-                for compressed in (True, False):
-                    try:
-                        n_xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=1, compressed=compressed)
-                        s_hit = _find_node_by_labels(
-                            n_xml,
-                            ("Tìm kiếm", "Tìm", "Search"),
-                            exact=False,
-                            require_clickable=True,
-                            max_y=int(h * 0.16),
-                        )
-                        if s_hit:
-                            search_pt = s_hit[0]
-                            break
+                try:
+                    n_xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=2, compressed=False)
+                    s_hit = _find_node_by_labels(
+                        n_xml,
+                        ("Tìm kiếm", "Tìm", "Search"),
+                        exact=False,
+                        require_clickable=True,
+                        max_y=int(h * 0.16),
+                    )
+                    if s_hit:
+                        search_pt = s_hit[0]
+                    else:
                         search_pt = _find_clickable_in_rect(
                             n_xml,
                             int(w * 0.65),
@@ -1272,10 +1269,8 @@ class VBAPSmartMacro:
                             int(h * 0.14),
                             prefer="left",
                         )
-                        if search_pt:
-                            break
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
                 if not search_pt:
                     raise MuMuError("Không tìm thấy nút Tìm kiếm trên thanh tiêu đề trang chủ.")
                 self.mumu.adb_tap(serial, search_pt[0], search_pt[1])

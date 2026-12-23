@@ -49,10 +49,10 @@ class MacroOptions:
     mmor_path: Path | None = None
     mmor_speed: float = 1.0
     mmor_delay_after_otp: float = 0.7
-    poll_interval: float = 1.2
+    poll_interval: float = 1.0
     max_wait_seconds: int = 240
     rent_stagger_seconds: float = 0.35
-    instance_stagger_seconds: float = 1.8
+    instance_stagger_seconds: float = 0.5
     loops: int = 1
     infinite_loop: bool = False
     loop_delay_seconds: float = 1.0
@@ -246,7 +246,7 @@ class MultiMuMuMacroRunner:
         options: MacroOptions,
         loop_tag: str,
     ) -> str:
-        # Pre-rent safety guard: NEVER spend money renting a HupSMS number if VM is not on RegisterScreen!
+        # Pre-rent safety guard + warm up persistent u2 server ONCE per VM (subsequent dumps take ~0.1s!)
         self.mumu.connect(inst)
         cur_focus = self.mumu.get_current_focus(inst.serial)
         if cur_focus and "RegisterScreen" not in cur_focus:
