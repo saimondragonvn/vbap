@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.11.2] — 2026-12-23 23:40:37
+- **Release**: `v1.11.2 — Sua-6-loi-thuc-te-tu-buoc (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.11.1`)
+- **Summary**: Sua 6 loi thuc te tu buoc doi AVT tro di (da test song het tren vbap1): CameraScreen cho bind & retry nut tai len, picker doi list API & bo hide_keyboard lam dong modal, phan biet header modal vs placeholder EditText, cuon thong minh 2 chieu EditProfile, tranh bam nham banner '1 anh' trong composer + retry nut thu vien & doi nut Dang bat, poll + cuon len nut '...' ProfileScreen
+- **Diff Stat**: `1 file changed, 227 insertions(+), 119 deletions(-)`
+- **Key Files**:
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.11.1] — 2026-12-23 23:29:49
 - **Release**: `v1.11.1 — Sua-dut-diem-loi-chon-ngay-sinh (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.11.0`)
