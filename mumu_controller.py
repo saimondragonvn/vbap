@@ -214,6 +214,15 @@ class MuMuController:
         except ET.ParseError:
             return None
 
+        # Branch 0: Exact known VBAP resource-id match
+        if field_type == "phone":
+            for node in root.iter("node"):
+                rid = (node.attrib.get("resource-id") or "").strip().lower()
+                if rid == "register-phone" and node.attrib.get("enabled", "true") == "true":
+                    center = self._parse_bounds(node.attrib.get("bounds", ""))
+                    if center:
+                        return center[0], center[1], "register-phone"
+
         keywords = PHONE_KEYWORDS if field_type == "phone" else OTP_KEYWORDS
         edit_nodes: list[ET.Element] = []
         label_nodes: list[tuple[str, tuple[int, int]]] = []
@@ -310,3 +319,75 @@ class MuMuController:
         safe_text = text.replace(" ", "%s")
         self._adb(["shell", "input", "text", safe_text], serial=instance.serial)
         return branch_note
+
+    def is_keyboard_shown(self, serial: str) -> bool:
+        try:
+            out = self._adb(["shell", "dumpsys", "input_method"], serial=serial, timeout=10)
+            return "mInputShown=true" in out
+        except MuMuError:
+            return False
+
+    def hide_keyboard_if_shown(self, serial: str) -> bool:
+        if self.is_keyboard_shown(serial):
+            self._adb(["shell", "input", "keyevent", "111"], serial=serial)  # ESC / hide IME
+            time.sleep(0.25)
+            if self.is_keyboard_shown(serial):
+                self._adb(["shell", "input", "keyevent", "4"], serial=serial)  # BACK
+                time.sleep(0.25)
+            return True
+        return False
+
+    def find_button_by_text(
+        self,
+        xml_text: str,
+        button_texts: tuple[str, ...],
+        prefer_bottom: bool = True,
+        min_y: int = 0,
+    ) -> tuple[int, int, str] | None:
+        """Find a button/TextView matching any text in button_texts."""
+        xml_start = xml_text.find("<?xml")
+        if xml_start != -1:
+            xml_text = xml_text[xml_start:]
+        try:
+            root = ET.fromstring(xml_text)
+        except ET.ParseError:
+            return None
+
+        targets = tuple(t.strip().lower() for t in button_texts)
+        candidates: list[tuple[int, int, str]] = []
+        for node in root.iter("node"):
+            text = (node.attrib.get("text") or "").strip()
+            desc = (node.attrib.get("content-desc") or "").strip()
+            enabled = node.attrib.get("enabled", "true") == "true"
+            if not enabled:
+                continue
+            low_text = text.lower()
+            low_desc = desc.lower()
+            if low_text in targets or low_desc in targets:
+                center = self._parse_bounds(node.attrib.get("bounds", ""))
+                if center and center[1] >= min_y:
+                    candidates.append((center[0], center[1], text or desc))
+
+        if not candidates:
+            return None
+        candidates.sort(key=lambda c: c[1], reverse=prefer_bottom)
+        return candidates[0]
+
+    def tap_button(
+        self,
+        instance: MuMuInstance,
+        button_texts: tuple[str, ...] = ("Đăng ký",),
+        hide_keyboard: bool = True,
+        min_y: int = 700,
+    ) -> str | None:
+        """Locate and tap a button on screen (e.g. bottom 'Đăng ký' button)."""
+        self.connect(instance)
+        if hide_keyboard:
+            self.hide_keyboard_if_shown(instance.serial)
+        xml_text = self.dump_ui_xml(instance.serial)
+        found = self.find_button_by_text(xml_text, button_texts, prefer_bottom=True, min_y=min_y)
+        if not found:
+            return None
+        x, y, label = found
+        self._adb(["shell", "input", "tap", str(x), str(y)], serial=instance.serial)
+        return f"Đã bấm nút [{label}] tại ({x}, {y})"

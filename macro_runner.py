@@ -1,0 +1,243 @@
+"""Parallel Multi-MuMu Macro Runner: each emulator gets its own unique HupSMS number."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from hupsms_client import HupSMSClient, HupSMSError, OrderStatus, RentOrder
+from mumu_controller import MuMuController, MuMuError, MuMuInstance, copy_to_windows_clipboard, format_phone_for_input
+
+
+@dataclass
+class EmulatorJobState:
+    instance: MuMuInstance
+    phase: str = "Sẵn sàng"
+    order_id: str = ""
+    phone: str = ""
+    otp: str = ""
+    note: str = ""
+    price: int = 0
+    balance_after: int | None = None
+    is_done: bool = False
+    is_error: bool = False
+
+
+@dataclass(frozen=True)
+class MacroOptions:
+    service_id: int
+    network: str | None = None
+    prefix: str | None = None
+    paste_mode: str = "auto"  # "auto" | "direct"
+    strip_leading_zero: bool = False
+    auto_click_register: bool = True
+    wait_for_otp: bool = True
+    auto_paste_otp: bool = True
+    auto_click_confirm_otp: bool = False
+    poll_interval: float = 3.0
+    max_wait_seconds: int = 240
+    rent_stagger_seconds: float = 0.6
+
+
+class MultiMuMuMacroRunner:
+    """
+    Runs one independent worker thread per MuMu emulator.
+    Guarantees every emulator rents a distinct phone number via a synchronized rent lock.
+    """
+
+    def __init__(
+        self,
+        client: HupSMSClient,
+        mumu: MuMuController,
+        on_state: Callable[[EmulatorJobState], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        on_balance: Callable[[int], None] | None = None,
+    ):
+        self.client = client
+        self.mumu = mumu
+        self.on_state = on_state
+        self.on_log = on_log
+        self.on_balance = on_balance
+
+        self._rent_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._used_phones: set[str] = set()
+        self.states: dict[str, EmulatorJobState] = {}
+        self._threads: list[threading.Thread] = []
+
+    def _emit_log(self, msg: str) -> None:
+        if self.on_log:
+            self.on_log(msg)
+
+    def _emit_state(self, state: EmulatorJobState) -> None:
+        if self.on_state:
+            self.on_state(state)
+
+    def stop_all(self) -> None:
+        self._stop_event.set()
+        self._emit_log("Đã gửi tín hiệu dừng chờ OTP cho tất cả máy ảo.")
+
+    def is_running(self) -> bool:
+        return any(t.is_alive() for t in self._threads)
+
+    def start_batch(self, instances: list[MuMuInstance], options: MacroOptions) -> None:
+        """Start parallel macro threads — one dedicated phone number per MuMu instance."""
+        self._stop_event.clear()
+        self._threads = []
+        for inst in instances:
+            st = EmulatorJobState(instance=inst, phase="Đang khởi chạy...")
+            self.states[inst.name] = st
+            self._emit_state(st)
+            t = threading.Thread(
+                target=self._run_single_emulator,
+                args=(inst, options),
+                daemon=True,
+                name=f"macro-{inst.name}",
+            )
+            self._threads.append(t)
+            t.start()
+
+    def wait_all(self) -> list[EmulatorJobState]:
+        for t in self._threads:
+            t.join()
+        return list(self.states.values())
+
+    def _rent_unique_number(self, inst_name: str, options: MacroOptions) -> RentOrder:
+        """Serialized rent call so concurrent emulators never collide or race."""
+        with self._rent_lock:
+            order = self.client.rent_number(
+                service_id=options.service_id,
+                network=options.network,
+                prefix=options.prefix,
+            )
+            self._used_phones.add(order.phone)
+            if order.balance is not None and self.on_balance:
+                self.on_balance(order.balance)
+            if options.rent_stagger_seconds > 0:
+                time.sleep(options.rent_stagger_seconds)
+            self._emit_log(
+                f"[{inst_name}] Đã mua số riêng: {order.phone} (Đơn: {order.order_id}, Giá: {order.price:,}đ)"
+            )
+            return order
+
+    def _run_single_emulator(self, inst: MuMuInstance, options: MacroOptions) -> None:
+        st = self.states[inst.name]
+        try:
+            # 1. Rent unique number
+            st.phase = "1. Đang mua số..."
+            self._emit_state(st)
+            order = self._rent_unique_number(inst.name, options)
+            st.order_id = order.order_id
+            st.phone = order.phone
+            st.price = order.price
+            st.balance_after = order.balance
+
+            # 2. Paste phone into MuMu (do NOT steal foreground wildly in multi-emulator batch)
+            st.phase = "2. Đang dán SĐT..."
+            self._emit_state(st)
+            phone_input = format_phone_for_input(order.phone, strip_leading_zero=options.strip_leading_zero)
+            paste_note = self.mumu.paste_text(
+                instance=inst,
+                text=phone_input,
+                mode=options.paste_mode,
+                field_type="phone",
+                clear_first=True,
+                bring_to_front=False,
+            )
+            st.note = paste_note
+            self._emit_log(f"[{inst.name}] Dán SĐT [{phone_input}] — {paste_note}")
+
+            # 3. Auto-click 'Đăng ký' button if enabled
+            if options.auto_click_register:
+                st.phase = "3. Bấm Đăng ký..."
+                self._emit_state(st)
+                time.sleep(0.4)
+                btn_note = self.mumu.tap_button(
+                    instance=inst,
+                    button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
+                    hide_keyboard=True,
+                    min_y=700,
+                )
+                if btn_note:
+                    st.note = btn_note
+                    self._emit_log(f"[{inst.name}] {btn_note}")
+                else:
+                    st.note = "Đã dán SĐT (không thấy nút Đăng ký)"
+                    self._emit_log(f"[{inst.name}] Không tìm thấy nút 'Đăng ký' — bạn có thể bấm tay.")
+
+            if not options.wait_for_otp:
+                st.phase = "Hoàn tất dán SĐT"
+                st.is_done = True
+                self._emit_state(st)
+                return
+
+            # 4. Poll OTP independently for this emulator
+            st.phase = "4. Chờ mã OTP..."
+            self._emit_state(st)
+
+            def _on_poll(order_st: OrderStatus, attempt: int) -> None:
+                if order_st.status == "pending":
+                    st.phase = f"4. Chờ OTP (lần {attempt})..."
+                    self._emit_state(st)
+
+            final_status = self.client.wait_for_otp(
+                order_id=order.order_id,
+                poll_interval=options.poll_interval,
+                max_wait_seconds=options.max_wait_seconds,
+                stop_check=self._stop_event.is_set,
+                on_poll=_on_poll,
+            )
+
+            if self._stop_event.is_set():
+                st.phase = "Đã dừng chờ"
+                st.is_done = True
+                self._emit_state(st)
+                return
+
+            if final_status.otp:
+                st.otp = final_status.otp
+                copy_to_windows_clipboard(final_status.otp)
+                self._emit_log(f"[{inst.name}] NHẬN OTP: {final_status.otp} ({final_status.sms_content or ''})")
+                if options.auto_paste_otp:
+                    st.phase = "5. Đang dán OTP..."
+                    self._emit_state(st)
+                    time.sleep(0.4)
+                    otp_note = self.mumu.paste_text(
+                        instance=inst,
+                        text=final_status.otp,
+                        mode=options.paste_mode,
+                        field_type="otp",
+                        clear_first=False,
+                        bring_to_front=False,
+                    )
+                    st.note = f"OTP {final_status.otp} — {otp_note}"
+                    self._emit_log(f"[{inst.name}] Đã dán OTP [{final_status.otp}] — {otp_note}")
+                    if options.auto_click_confirm_otp:
+                        time.sleep(0.3)
+                        c_note = self.mumu.tap_button(
+                            instance=inst,
+                            button_texts=("Xác nhận", "Xác thực", "Tiếp tục", "Hoàn tất"),
+                            hide_keyboard=True,
+                            min_y=600,
+                        )
+                        if c_note:
+                            self._emit_log(f"[{inst.name}] {c_note}")
+                st.phase = "XONG (Có OTP)"
+                st.is_done = True
+                self._emit_state(st)
+            else:
+                st.phase = f"Kết thúc ({final_status.status})"
+                st.note = "Không nhận được OTP"
+                st.is_done = True
+                self._emit_state(st)
+                self._emit_log(f"[{inst.name}] Đơn {order.order_id} kết thúc: {final_status.status}")
+
+        except (HupSMSError, MuMuError) as exc:
+            st.phase = "LỖI"
+            st.note = str(exc)
+            st.is_error = True
+            st.is_done = True
+            self._emit_state(st)
+            self._emit_log(f"[{inst.name}] LỖI: {exc}")

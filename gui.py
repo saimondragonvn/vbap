@@ -1,20 +1,19 @@
-"""Tkinter Desktop GUI for buying HupSMS OTP numbers and pasting into MuMuPlayer 12."""
+"""Tkinter Desktop GUI: Multi-MuMu Parallel Macro (HupSMS OTP -> MuMuPlayer 12)."""
 
 from __future__ import annotations
 
 import threading
-import time
 import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, scrolledtext, ttk
 
 from config import AppConfig, load_config
-from hupsms_client import HupSMSClient, HupSMSError, OTPService, OrderStatus, RentOrder
+from hupsms_client import HupSMSClient, HupSMSError, OTPService
+from macro_runner import EmulatorJobState, MacroOptions, MultiMuMuMacroRunner
 from mumu_controller import (
     MuMuController,
     MuMuError,
     MuMuInstance,
-    copy_to_windows_clipboard,
     focus_mumu_window,
     format_phone_for_input,
 )
@@ -26,21 +25,19 @@ class VBAPHupSMSApp(tk.Tk):
     def __init__(self, cfg: AppConfig):
         super().__init__()
         self.cfg = cfg
-        self.title("VBAP Tool — HupSMS OTP → MuMuPlayer 12")
-        self.geometry("760x720")
-        self.minsize(700, 650)
+        self.title("VBAP Multi-MuMu Macro — HupSMS OTP → MuMuPlayer 12")
+        self.geometry("920x780")
+        self.minsize(840, 700)
 
         self.client: HupSMSClient | None = None
         self.mumu = MuMuController(cfg.adb_path, cfg.mumu_manager_path)
+        self.runner: MultiMuMuMacroRunner | None = None
 
         self.all_services: list[OTPService] = []
         self.filtered_services: list[OTPService] = []
         self.mumu_instances: list[MuMuInstance] = []
-
-        self.current_order: RentOrder | None = None
-        self.current_otp: str | None = None
-        self._stop_poll_event = threading.Event()
-        self._poll_thread: threading.Thread | None = None
+        self.mumu_check_vars: dict[str, tk.BooleanVar] = {}
+        self.job_states: dict[str, EmulatorJobState] = {}
 
         self._build_ui()
         self._init_client_and_load()
@@ -53,56 +50,90 @@ class VBAPHupSMSApp(tk.Tk):
         main = ttk.Frame(self, padding=12)
         main.pack(fill=tk.BOTH, expand=True)
 
-        # --- Top Header: API Key & Balance ---
-        hdr = ttk.LabelFrame(main, text="1. Kết nối HupSMS API", padding=10)
+        # --- 1. HupSMS Header ---
+        hdr = ttk.LabelFrame(main, text="1. Kết nối HupSMS API", padding=8)
         hdr.pack(fill=tk.X, pady=(0, 8))
 
-        self.lbl_key = ttk.Label(hdr, text=f"API Key (.env): {self.cfg.masked_api_key}")
-        self.lbl_key.grid(row=0, column=0, sticky="w")
-
-        self.lbl_balance = ttk.Label(hdr, text="Số dư: đang tải...", font=("Segoe UI", 10, "bold"), foreground="#0b6e4f")
+        ttk.Label(hdr, text=f"API Key (.env): {self.cfg.masked_api_key}").grid(row=0, column=0, sticky="w")
+        self.lbl_balance = ttk.Label(
+            hdr,
+            text="Số dư: đang tải...",
+            font=("Segoe UI", 10, "bold"),
+            foreground="#0b6e4f",
+        )
         self.lbl_balance.grid(row=0, column=1, padx=20, sticky="w")
-
-        self.btn_refresh_all = ttk.Button(hdr, text="Làm mới dữ liệu", command=self._refresh_all)
-        self.btn_refresh_all.grid(row=0, column=2, sticky="e")
+        ttk.Button(hdr, text="Làm mới dữ liệu", command=self._refresh_all).grid(row=0, column=2, sticky="e")
         hdr.columnconfigure(1, weight=1)
 
-        # --- MuMu Section ---
-        mumu_box = ttk.LabelFrame(main, text="2. Máy ảo MuMuPlayer 12 đang mở", padding=10)
+        # --- 2. Multi-MuMu Selector ---
+        mumu_box = ttk.LabelFrame(main, text="2. Chọn các máy ảo MuMu đang mở (mỗi máy sẽ nhận 1 số RIÊNG)", padding=8)
         mumu_box.pack(fill=tk.X, pady=(0, 8))
 
-        ttk.Label(mumu_box, text="Chọn máy ảo:").grid(row=0, column=0, sticky="w")
-        self.mumu_var = tk.StringVar()
-        self.cmb_mumu = ttk.Combobox(mumu_box, textvariable=self.mumu_var, state="readonly", width=48)
-        self.cmb_mumu.grid(row=0, column=1, padx=8, sticky="ew")
+        top_mumu_bar = ttk.Frame(mumu_box)
+        top_mumu_bar.pack(fill=tk.X)
+        self.mumu_checks_frame = ttk.Frame(top_mumu_bar)
+        self.mumu_checks_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        ttk.Button(mumu_box, text="Quét MuMu", command=self._load_mumu_async).grid(row=0, column=2, padx=(0, 6))
-        ttk.Button(mumu_box, text="Chuyển sang MuMu", command=self._focus_selected_mumu).grid(row=0, column=3)
-        mumu_box.columnconfigure(1, weight=1)
+        ttk.Button(top_mumu_bar, text="Quét lại MuMu", command=self._load_mumu_async).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(top_mumu_bar, text="Chọn tất cả đang chạy", command=self._select_all_running_mumu).pack(side=tk.RIGHT)
 
-        # Paste Options
-        opt_row = ttk.Frame(mumu_box)
-        opt_row.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        # Macro Options Row 1
+        opt_row1 = ttk.Frame(mumu_box)
+        opt_row1.pack(fill=tk.X, pady=(8, 2))
+        self.auto_register_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            opt_row1,
+            text="Tự bấm nút 'Đăng ký' sau khi dán SĐT",
+            variable=self.auto_register_var,
+        ).pack(side=tk.LEFT, padx=(0, 16))
 
+        self.auto_paste_otp_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            opt_row1,
+            text="Tự dán mã OTP khi nhận được",
+            variable=self.auto_paste_otp_var,
+        ).pack(side=tk.LEFT, padx=(0, 16))
+
+        self.auto_confirm_otp_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            opt_row1,
+            text="Tự bấm 'Xác nhận' sau khi dán OTP",
+            variable=self.auto_confirm_otp_var,
+        ).pack(side=tk.LEFT)
+
+        # Macro Options Row 2
+        opt_row2 = ttk.Frame(mumu_box)
+        opt_row2.pack(fill=tk.X, pady=(2, 0))
         self.paste_mode_var = tk.StringVar(value="auto")
-        ttk.Radiobutton(opt_row, text="Tự tìm ô SĐT (UIAutomator)", variable=self.paste_mode_var, value="auto").pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Radiobutton(opt_row, text="Dán thẳng vào ô đang chọn", variable=self.paste_mode_var, value="direct").pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Radiobutton(
+            opt_row2,
+            text="Tự tìm ô 'Nhập số điện thoại' (register-phone)",
+            variable=self.paste_mode_var,
+            value="auto",
+        ).pack(side=tk.LEFT, padx=(0, 16))
+        ttk.Radiobutton(
+            opt_row2,
+            text="Dán thẳng vào ô đang focus",
+            variable=self.paste_mode_var,
+            value="direct",
+        ).pack(side=tk.LEFT, padx=(0, 16))
 
         self.strip_zero_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt_row, text="Bỏ số 0 đầu (khi app có +84)", variable=self.strip_zero_var).pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Checkbutton(
+            opt_row2,
+            text="Bỏ số 0 đầu (chỉ dùng nếu app có +84)",
+            variable=self.strip_zero_var,
+        ).pack(side=tk.LEFT)
 
-        self.auto_paste_otp_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt_row, text="Tự dán OTP khi có mã", variable=self.auto_paste_otp_var).pack(side=tk.LEFT)
-
-        # --- Service Section ---
-        svc_box = ttk.LabelFrame(main, text="3. Chọn dịch vụ OTP trên HupSMS", padding=10)
+        # --- 3. Service Picker ---
+        svc_box = ttk.LabelFrame(main, text="3. Chọn dịch vụ OTP trên HupSMS", padding=8)
         svc_box.pack(fill=tk.X, pady=(0, 8))
 
         ttk.Label(svc_box, text="Lọc dịch vụ:").grid(row=0, column=0, sticky="w")
         self.search_var = tk.StringVar(value="VBAP")
-        self.ent_search = ttk.Entry(svc_box, textvariable=self.search_var, width=22)
-        self.ent_search.grid(row=0, column=1, padx=8, sticky="w")
-        self.ent_search.bind("<KeyRelease>", lambda _e: self._apply_service_filter())
+        ent_search = ttk.Entry(svc_box, textvariable=self.search_var, width=20)
+        ent_search.grid(row=0, column=1, padx=8, sticky="w")
+        ent_search.bind("<KeyRelease>", lambda _e: self._apply_service_filter())
 
         ttk.Label(svc_box, text="Nhà mạng:").grid(row=0, column=2, sticky="w", padx=(10, 4))
         self.network_var = tk.StringVar(value=NETWORK_OPTIONS[0])
@@ -110,21 +141,21 @@ class VBAPHupSMSApp(tk.Tk):
 
         ttk.Label(svc_box, text="Đầu số:").grid(row=0, column=4, sticky="w", padx=(10, 4))
         self.prefix_var = tk.StringVar()
-        ttk.Entry(svc_box, textvariable=self.prefix_var, width=14).grid(row=0, column=5, sticky="w")
+        ttk.Entry(svc_box, textvariable=self.prefix_var, width=16).grid(row=0, column=5, sticky="w")
 
-        ttk.Label(svc_box, text="Dịch vụ:").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(svc_box, text="Dịch vụ:").grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.service_var = tk.StringVar()
         self.cmb_service = ttk.Combobox(svc_box, textvariable=self.service_var, state="readonly")
-        self.cmb_service.grid(row=1, column=1, columnspan=5, padx=(8, 0), pady=(8, 0), sticky="ew")
+        self.cmb_service.grid(row=1, column=1, columnspan=5, padx=(8, 0), pady=(6, 0), sticky="ew")
         svc_box.columnconfigure(5, weight=1)
 
-        # --- Action Buttons ---
+        # --- Main Action Buttons ---
         act_frame = ttk.Frame(main)
         act_frame.pack(fill=tk.X, pady=(2, 8))
 
-        self.btn_buy_paste = tk.Button(
+        self.btn_run_macro = tk.Button(
             act_frame,
-            text="MUA SỐ & DÁN VÀO MUMU",
+            text="CHẠY MACRO TẤT CẢ MÁY ĐÃ CHỌN (MỖI MÁY 1 SỐ)",
             bg="#0b6e4f",
             fg="white",
             font=("Segoe UI", 10, "bold"),
@@ -132,48 +163,48 @@ class VBAPHupSMSApp(tk.Tk):
             pady=8,
             relief=tk.FLAT,
             cursor="hand2",
-            command=self._buy_and_paste_async,
+            command=self._run_macro_batch,
         )
-        self.btn_buy_paste.pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_run_macro.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.btn_repaste_phone = ttk.Button(act_frame, text="Dán lại SĐT", command=self._repaste_phone_async, state=tk.DISABLED)
-        self.btn_repaste_phone.pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(act_frame, text="Dừng chờ OTP tất cả", command=self._stop_all_macro).pack(side=tk.LEFT, padx=(0, 8))
 
-        self.btn_paste_otp = ttk.Button(act_frame, text="Dán OTP vào MuMu", command=self._paste_otp_async, state=tk.DISABLED)
-        self.btn_paste_otp.pack(side=tk.LEFT, padx=(0, 8))
+        # --- 4. Live Multi-Emulator Table ---
+        tbl_box = ttk.LabelFrame(main, text="4. Trạng thái Macro từng máy ảo (bấm chọn dòng để thao tác riêng)", padding=8)
+        tbl_box.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
-        self.btn_cancel = ttk.Button(act_frame, text="Hủy đơn / Hoàn tiền", command=self._cancel_order_async, state=tk.DISABLED)
-        self.btn_cancel.pack(side=tk.RIGHT)
+        cols = ("mumu", "phase", "order_id", "phone", "otp", "note")
+        self.tree = ttk.Treeview(tbl_box, columns=cols, show="headings", height=6)
+        self.tree.heading("mumu", text="Máy ảo")
+        self.tree.heading("phase", text="Trạng thái")
+        self.tree.heading("order_id", text="Mã đơn")
+        self.tree.heading("phone", text="Số điện thoại")
+        self.tree.heading("otp", text="Mã OTP")
+        self.tree.heading("note", text="Ghi chú / Hành động")
 
-        # --- Active Order Card ---
-        order_box = ttk.LabelFrame(main, text="4. Đơn thuê số hiện tại & Mã OTP", padding=10)
-        order_box.pack(fill=tk.X, pady=(0, 8))
+        self.tree.column("mumu", width=90, anchor="center")
+        self.tree.column("phase", width=155, anchor="w")
+        self.tree.column("order_id", width=120, anchor="center")
+        self.tree.column("phone", width=115, anchor="center")
+        self.tree.column("otp", width=90, anchor="center")
+        self.tree.column("note", width=290, anchor="w")
+        self.tree.pack(fill=tk.BOTH, expand=True)
 
-        self.var_order_id = tk.StringVar(value="—")
-        self.var_phone = tk.StringVar(value="—")
-        self.var_otp = tk.StringVar(value="Chờ mua số...")
-        self.var_sms = tk.StringVar(value="—")
+        row_actions = ttk.Frame(tbl_box)
+        row_actions.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(row_actions, text="Focus cửa sổ máy chọn", command=self._focus_selected_row).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_actions, text="Dán lại SĐT (máy chọn)", command=self._repaste_selected_row).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_actions, text="Dán OTP (máy chọn)", command=self._paste_otp_selected_row).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_actions, text="Hủy đơn / Hoàn tiền (máy chọn)", command=self._cancel_selected_row).pack(side=tk.RIGHT)
 
-        ttk.Label(order_box, text="Mã đơn:").grid(row=0, column=0, sticky="w")
-        ttk.Label(order_box, textvariable=self.var_order_id, font=("Consolas", 10)).grid(row=0, column=1, sticky="w", padx=8)
-
-        ttk.Label(order_box, text="Số điện thoại:").grid(row=0, column=2, sticky="w", padx=(20, 0))
-        ttk.Label(order_box, textvariable=self.var_phone, font=("Consolas", 12, "bold"), foreground="#1d4ed8").grid(row=0, column=3, sticky="w", padx=8)
-
-        ttk.Label(order_box, text="Mã OTP:").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        ttk.Label(order_box, textvariable=self.var_otp, font=("Consolas", 14, "bold"), foreground="#b91c1c").grid(row=1, column=1, columnspan=3, sticky="w", padx=8, pady=(6, 0))
-
-        ttk.Label(order_box, text="Nội dung SMS:").grid(row=2, column=0, sticky="w", pady=(4, 0))
-        ttk.Label(order_box, textvariable=self.var_sms, wraplength=600).grid(row=2, column=1, columnspan=3, sticky="w", padx=8, pady=(4, 0))
-
-        # --- Logs ---
-        log_box = ttk.LabelFrame(main, text="5. Nhật ký hoạt động", padding=8)
+        # --- 5. Logs ---
+        log_box = ttk.LabelFrame(main, text="5. Nhật ký Macro", padding=6)
         log_box.pack(fill=tk.BOTH, expand=True)
 
-        self.txt_log = scrolledtext.ScrolledText(log_box, height=11, font=("Consolas", 9), state=tk.DISABLED)
+        self.txt_log = scrolledtext.ScrolledText(log_box, height=8, font=("Consolas", 9), state=tk.DISABLED)
         self.txt_log.pack(fill=tk.BOTH, expand=True)
 
-    # --- Logging & Helpers ---
+    # --- Logging & Initialization ---
     def log(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
         line = f"[{ts}] {msg}\n"
@@ -189,7 +220,14 @@ class VBAPHupSMSApp(tk.Tk):
     def _init_client_and_load(self) -> None:
         try:
             self.client = HupSMSClient(self.cfg.api_key, self.cfg.base_url)
-            self.log("Khởi tạo HupSMSClient thành công (đọc API key từ .env).")
+            self.runner = MultiMuMuMacroRunner(
+                client=self.client,
+                mumu=self.mumu,
+                on_state=self._on_job_state_update,
+                on_log=self.log,
+                on_balance=lambda b: self.after(0, lambda: self.lbl_balance.configure(text=f"Số dư: {b:,}đ")),
+            )
+            self.log("Khởi tạo HupSMSClient & MultiMuMuMacroRunner thành công.")
         except HupSMSError as exc:
             self.log(f"LỖI cấu hình API: {exc}")
             messagebox.showerror("Thiếu API Key", str(exc))
@@ -205,28 +243,43 @@ class VBAPHupSMSApp(tk.Tk):
             try:
                 instances = self.mumu.list_instances(only_running=False)
                 self.mumu_instances = instances
-                labels = [inst.label for inst in instances]
-                default_idx = 0
-                for idx, inst in enumerate(instances):
-                    if inst.is_started and inst.name.lower() == self.cfg.default_instance.lower():
-                        default_idx = idx
-                        break
-                    if inst.is_started:
-                        default_idx = idx
-                        break
-
-                def _update() -> None:
-                    self.cmb_mumu["values"] = labels
-                    if labels:
-                        self.cmb_mumu.current(default_idx)
-
-                self.after(0, _update)
-                running_cnt = sum(1 for i in instances if i.is_started)
-                self.log(f"Đã quét MuMu: {len(instances)} máy ảo ({running_cnt} đang chạy).")
+                self.after(0, self._rebuild_mumu_checkboxes)
+                running_names = [i.name for i in instances if i.is_started]
+                self.log(f"Đã quét MuMu: {len(instances)} máy ảo | Đang chạy: {', '.join(running_names) or 'Không có'}")
             except MuMuError as exc:
                 self.log(f"LỖI quét MuMu: {exc}")
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _rebuild_mumu_checkboxes(self) -> None:
+        for w in self.mumu_checks_frame.winfo_children():
+            w.destroy()
+        self.mumu_check_vars.clear()
+
+        for inst in self.mumu_instances:
+            var = tk.BooleanVar(value=inst.is_started)
+            self.mumu_check_vars[inst.name] = var
+            text = f"{inst.name} ({inst.adb_port})" if inst.is_started else f"{inst.name} (Đã tắt)"
+            chk = ttk.Checkbutton(
+                self.mumu_checks_frame,
+                text=text,
+                variable=var,
+                state=tk.NORMAL if inst.is_started else tk.DISABLED,
+            )
+            chk.pack(side=tk.LEFT, padx=(0, 14))
+
+    def _select_all_running_mumu(self) -> None:
+        for inst in self.mumu_instances:
+            if inst.name in self.mumu_check_vars:
+                self.mumu_check_vars[inst.name].set(inst.is_started)
+
+    def _get_checked_instances(self) -> list[MuMuInstance]:
+        selected: list[MuMuInstance] = []
+        for inst in self.mumu_instances:
+            var = self.mumu_check_vars.get(inst.name)
+            if inst.is_started and var and var.get():
+                selected.append(inst)
+        return selected
 
     def _load_hupsms_async(self) -> None:
         if not self.client:
@@ -267,191 +320,130 @@ class VBAPHupSMSApp(tk.Tk):
         else:
             self.service_var.set("")
 
-    def _get_selected_mumu(self) -> MuMuInstance | None:
-        idx = self.cmb_mumu.current()
-        if idx < 0 or idx >= len(self.mumu_instances):
-            return None
-        return self.mumu_instances[idx]
-
     def _get_selected_service(self) -> OTPService | None:
         idx = self.cmb_service.current()
         if idx < 0 or idx >= len(self.filtered_services):
             return None
         return self.filtered_services[idx]
 
-    def _focus_selected_mumu(self) -> None:
-        inst = self._get_selected_mumu()
-        if not inst or not inst.is_started:
-            messagebox.showwarning("Chưa có máy ảo đang chạy", "Hãy chọn máy ảo MuMu đang mở.")
+    # --- Multi-Emulator Macro Actions ---
+    def _run_macro_batch(self) -> None:
+        if not self.runner:
             return
-        ok = focus_mumu_window(inst.main_wnd)
-        self.log(f"Chuyển cửa sổ sang {inst.name}: {'Thành công' if ok else 'Không focus được'}")
-
-    # --- Core Workflow: Buy + Paste + Poll OTP ---
-    def _buy_and_paste_async(self) -> None:
-        if not self.client:
-            return
-        inst = self._get_selected_mumu()
-        if not inst or not inst.is_started:
-            messagebox.showwarning("MuMu chưa sẵn sàng", "Hãy mở máy ảo MuMu và bấm 'Quét MuMu'.")
+        instances = self._get_checked_instances()
+        if not instances:
+            messagebox.showwarning("Chưa chọn máy ảo", "Hãy mở ít nhất 1 máy ảo MuMu và tích chọn ở mục 2.")
             return
         svc = self._get_selected_service()
         if not svc:
-            messagebox.showwarning("Chưa chọn dịch vụ", "Hãy chọn dịch vụ OTP trước khi mua số.")
+            messagebox.showwarning("Chưa chọn dịch vụ", "Hãy chọn dịch vụ OTP ở mục 3.")
             return
-
-        self._stop_poll_event.set()
-        self.btn_buy_paste.configure(state=tk.DISABLED, text="ĐANG MUA SỐ...")
-        self.btn_paste_otp.configure(state=tk.DISABLED)
 
         net_val = self.network_var.get()
-        network = None if net_val == NETWORK_OPTIONS[0] else net_val
-        prefix = self.prefix_var.get().strip() or None
-        paste_mode = self.paste_mode_var.get()
-        strip_zero = self.strip_zero_var.get()
+        options = MacroOptions(
+            service_id=svc.id,
+            network=None if net_val == NETWORK_OPTIONS[0] else net_val,
+            prefix=self.prefix_var.get().strip() or None,
+            paste_mode=self.paste_mode_var.get(),
+            strip_leading_zero=self.strip_zero_var.get(),
+            auto_click_register=self.auto_register_var.get(),
+            wait_for_otp=True,
+            auto_paste_otp=self.auto_paste_otp_var.get(),
+            auto_click_confirm_otp=self.auto_confirm_otp_var.get(),
+        )
+
+        self.log(
+            f"=== BẮT ĐẦU MACRO SONG SONG cho {len(instances)} máy: "
+            f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} ==="
+        )
+        self.runner.start_batch(instances, options)
+
+    def _stop_all_macro(self) -> None:
+        if self.runner:
+            self.runner.stop_all()
+
+    def _on_job_state_update(self, st: EmulatorJobState) -> None:
+        self.job_states[st.instance.name] = st
+
+        def _update_row() -> None:
+            iid = st.instance.name
+            values = (st.instance.name, st.phase, st.order_id or "—", st.phone or "—", st.otp or "—", st.note)
+            if self.tree.exists(iid):
+                self.tree.item(iid, values=values)
+            else:
+                self.tree.insert("", tk.END, iid=iid, values=values)
+
+        self.after(0, _update_row)
+
+    def _get_selected_row_state(self) -> EmulatorJobState | None:
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Chưa chọn dòng", "Hãy bấm chọn 1 dòng máy ảo trong bảng trạng thái trước.")
+            return None
+        return self.job_states.get(sel[0])
+
+    def _focus_selected_row(self) -> None:
+        st = self._get_selected_row_state()
+        if not st:
+            return
+        ok = focus_mumu_window(st.instance.main_wnd)
+        self.log(f"[{st.instance.name}] Focus cửa sổ: {'Thành công' if ok else 'Không focus được'}")
+
+    def _repaste_selected_row(self) -> None:
+        st = self._get_selected_row_state()
+        if not st or not st.phone:
+            return
+        phone_text = format_phone_for_input(st.phone, self.strip_zero_var.get())
+        mode = self.paste_mode_var.get()
 
         def _worker() -> None:
-            assert self.client is not None
             try:
-                self.log(f"Đang mua số cho {svc.label}...")
-                order = self.client.rent_number(service_id=svc.id, network=network, prefix=prefix)
-                self.current_order = order
-                self.current_otp = None
+                note = self.mumu.paste_text(st.instance, phone_text, mode=mode, field_type="phone", bring_to_front=True)
+                self.log(f"[{st.instance.name}] Dán lại SĐT [{phone_text}] — {note}")
+            except MuMuError as exc:
+                self.log(f"[{st.instance.name}] LỖI dán lại SĐT: {exc}")
 
-                formatted_phone = format_phone_for_input(order.phone, strip_leading_zero=strip_zero)
-                self.after(0, lambda: self._update_order_ui(order))
-                self.log(f"MUA THÀNH CÔNG: {order.phone} (Đơn: {order.order_id} | Giá: {order.price:,}đ)")
+        threading.Thread(target=_worker, daemon=True).start()
 
-                branch_note = self.mumu.paste_text(
-                    instance=inst,
-                    text=formatted_phone,
-                    mode=paste_mode,
-                    field_type="phone",
-                    clear_first=True,
+    def _paste_otp_selected_row(self) -> None:
+        st = self._get_selected_row_state()
+        if not st or not st.otp:
+            messagebox.showinfo("Chưa có OTP", "Máy ảo này chưa nhận được mã OTP.")
+            return
+        mode = self.paste_mode_var.get()
+
+        def _worker() -> None:
+            try:
+                note = self.mumu.paste_text(
+                    st.instance,
+                    st.otp,
+                    mode=mode,
+                    field_type="otp",
+                    clear_first=False,
                     bring_to_front=True,
                 )
-                self.log(f"ĐÃ DÁN SỐ [{formatted_phone}] vào {inst.name} — {branch_note}")
-                self._start_otp_polling(order, inst)
-            except (HupSMSError, MuMuError) as exc:
-                self.log(f"LỖI: {exc}")
-                self.after(0, lambda: messagebox.showerror("Thao tác thất bại", str(exc)))
-            finally:
-                self.after(0, lambda: self.btn_buy_paste.configure(state=tk.NORMAL, text="MUA SỐ & DÁN VÀO MUMU"))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _update_order_ui(self, order: RentOrder) -> None:
-        self.var_order_id.set(order.order_id)
-        self.var_phone.set(order.phone)
-        self.var_otp.set("Đang chờ mã OTP...")
-        self.var_sms.set("—")
-        if order.balance is not None:
-            self.lbl_balance.configure(text=f"Số dư: {order.balance:,}đ")
-        self.btn_repaste_phone.configure(state=tk.NORMAL)
-        self.btn_cancel.configure(state=tk.NORMAL)
-
-    def _start_otp_polling(self, order: RentOrder, inst: MuMuInstance) -> None:
-        self._stop_poll_event = threading.Event()
-
-        def _poll() -> None:
-            assert self.client is not None
-            self.log(f"Bắt đầu chờ OTP cho đơn {order.order_id} (kiểm tra mỗi 3 giây)...")
-            try:
-                final_status: OrderStatus = self.client.wait_for_otp(
-                    order_id=order.order_id,
-                    poll_interval=3.0,
-                    max_wait_seconds=240,
-                    stop_check=self._stop_poll_event.is_set,
-                    on_poll=lambda st, n: self.after(
-                        0,
-                        lambda: self.var_otp.set(f"Đang chờ OTP... (lần {n}, trạng thái: {st.status})"),
-                    )
-                    if st.status == "pending"
-                    else None,
-                )
-                if self._stop_poll_event.is_set():
-                    return
-
-                if final_status.otp:
-                    self.current_otp = final_status.otp
-                    copy_to_windows_clipboard(final_status.otp)
-                    self.after(0, lambda: self.var_otp.set(final_status.otp or ""))
-                    self.after(0, lambda: self.var_sms.set(final_status.sms_content or ""))
-                    self.after(0, lambda: self.btn_paste_otp.configure(state=tk.NORMAL))
-                    self.after(0, lambda: self.btn_cancel.configure(state=tk.DISABLED))
-                    self.log(f"NHẬN ĐƯỢC OTP: {final_status.otp} (đã copy vào Clipboard!)")
-                    if self.auto_paste_otp_var.get():
-                        time.sleep(0.3)
-                        note = self.mumu.paste_text(
-                            instance=inst,
-                            text=final_status.otp,
-                            mode=self.paste_mode_var.get(),
-                            field_type="otp",
-                            clear_first=False,
-                            bring_to_front=True,
-                        )
-                        self.log(f"TỰ ĐỘNG DÁN OTP [{final_status.otp}] vào {inst.name} — {note}")
-                else:
-                    self.after(0, lambda: self.var_otp.set(f"Kết thúc: {final_status.status}"))
-                    self.log(f"Đơn {order.order_id} kết thúc với trạng thái: {final_status.status}")
-            except (HupSMSError, MuMuError) as exc:
-                self.log(f"LỖI khi chờ OTP: {exc}")
-
-        self._poll_thread = threading.Thread(target=_poll, daemon=True)
-        self._poll_thread.start()
-
-    def _repaste_phone_async(self) -> None:
-        if not self.current_order:
-            return
-        inst = self._get_selected_mumu()
-        if not inst or not inst.is_started:
-            return
-        phone_text = format_phone_for_input(self.current_order.phone, self.strip_zero_var.get())
-        mode = self.paste_mode_var.get()
-
-        def _worker() -> None:
-            try:
-                note = self.mumu.paste_text(inst, phone_text, mode=mode, field_type="phone")
-                self.log(f"Dán lại SĐT [{phone_text}] vào {inst.name} — {note}")
+                self.log(f"[{st.instance.name}] Dán OTP [{st.otp}] — {note}")
             except MuMuError as exc:
-                self.log(f"LỖI dán lại SĐT: {exc}")
+                self.log(f"[{st.instance.name}] LỖI dán OTP: {exc}")
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _paste_otp_async(self) -> None:
-        if not self.current_otp:
+    def _cancel_selected_row(self) -> None:
+        st = self._get_selected_row_state()
+        if not st or not st.order_id or not self.client:
             return
-        inst = self._get_selected_mumu()
-        if not inst or not inst.is_started:
-            return
-        otp = self.current_otp
-        mode = self.paste_mode_var.get()
-
-        def _worker() -> None:
-            try:
-                note = self.mumu.paste_text(inst, otp, mode=mode, field_type="otp", clear_first=False)
-                self.log(f"Đã dán OTP [{otp}] vào {inst.name} — {note}")
-            except MuMuError as exc:
-                self.log(f"LỖI dán OTP: {exc}")
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _cancel_order_async(self) -> None:
-        if not self.client or not self.current_order:
-            return
-        order_id = self.current_order.order_id
-        self._stop_poll_event.set()
 
         def _worker() -> None:
             assert self.client is not None
             try:
-                refund = self.client.cancel_order(order_id)
-                self.log(f"ĐÃ HỦY ĐƠN {order_id} — Hoàn tiền: {refund:,}đ")
-                self.after(0, lambda: self.var_otp.set("Đã hủy đơn"))
-                self.after(0, lambda: self.btn_cancel.configure(state=tk.DISABLED))
+                refund = self.client.cancel_order(st.order_id)
+                st.phase = "Đã hủy đơn"
+                st.note = f"Hoàn tiền {refund:,}đ"
+                self._on_job_state_update(st)
+                self.log(f"[{st.instance.name}] ĐÃ HỦY ĐƠN {st.order_id} — Hoàn {refund:,}đ")
                 self._load_hupsms_async()
             except HupSMSError as exc:
-                self.log(f"Không hủy được đơn {order_id}: [{exc.code}] {exc}")
+                self.log(f"[{st.instance.name}] Không hủy được đơn {st.order_id}: [{exc.code}] {exc}")
                 self.after(0, lambda: messagebox.showwarning("Không hủy được đơn", str(exc)))
 
         threading.Thread(target=_worker, daemon=True).start()

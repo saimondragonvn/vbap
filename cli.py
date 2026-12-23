@@ -1,4 +1,4 @@
-"""CLI entrypoint for HupSMS OTP -> MuMuPlayer 12 automation."""
+"""CLI entrypoint for single or parallel multi-MuMu HupSMS OTP automation."""
 
 from __future__ import annotations
 
@@ -7,38 +7,47 @@ import sys
 
 from config import load_config
 from hupsms_client import HupSMSClient, HupSMSError
-from mumu_controller import MuMuController, MuMuError, format_phone_for_input
+from macro_runner import MacroOptions, MultiMuMuMacroRunner
+from mumu_controller import MuMuController, MuMuError, MuMuInstance
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="VBAP Tool: Mua số HupSMS & dán vào máy ảo MuMuPlayer 12")
+    p = argparse.ArgumentParser(description="VBAP Multi-MuMu Macro: Mỗi máy ảo MuMu mua 1 số HupSMS riêng")
     p.add_argument("--balance", action="store_true", help="Kiểm tra số dư HupSMS")
-    p.add_argument("--services", metavar="KEYWORD", nargs="?", const="", help="Liệt kê dịch vụ OTP (lọc theo từ khóa, VD: VBAP)")
+    p.add_argument("--services", metavar="KEYWORD", nargs="?", const="", help="Liệt kê dịch vụ OTP (VD: VBAP)")
     p.add_argument("--list-mumu", action="store_true", help="Liệt kê các máy ảo MuMuPlayer 12")
-    p.add_argument("--buy", action="store_true", help="Mua số mới và dán sang máy ảo MuMu đang mở")
-    p.add_argument("--service-id", type=int, help="ID dịch vụ HupSMS (lấy từ --services VBAP)")
-    p.add_argument("--mumu", type=str, default=None, help="Tên hoặc index máy ảo MuMu (mặc định: đang chạy đầu tiên / vbap1)")
+    p.add_argument("--buy", action="store_true", help="Chạy macro mua số & dán vào máy ảo chọn (--mumu)")
+    p.add_argument("--macro-all", action="store_true", help="Chạy macro song song cho TẤT CẢ máy ảo MuMu đang mở (mỗi máy 1 số)")
+    p.add_argument("--service-id", type=int, help="ID dịch vụ HupSMS (VD: 180205 cho VBAP Server 247)")
+    p.add_argument("--mumu", type=str, default=None, help="Tên/index máy ảo (hoặc nhiều máy cách nhau bằng dấu phẩy: vbap1,vbap2)")
     p.add_argument("--network", type=str, default=None, help="Nhà mạng: viettel, mobifone, vinaphone...")
     p.add_argument("--prefix", type=str, default=None, help="Đầu số mong muốn, VD: 090,091")
-    p.add_argument("--mode", choices=("auto", "direct"), default="auto", help="auto: tự tìm ô SĐT; direct: dán vào ô đang focus")
+    p.add_argument("--mode", choices=("auto", "direct"), default="auto", help="auto: tự tìm register-phone; direct: dán vào ô đang focus")
     p.add_argument("--strip-zero", action="store_true", help="Bỏ số 0 đầu (dùng khi app có sẵn +84)")
+    p.add_argument("--no-auto-register", action="store_true", help="Không tự bấm nút 'Đăng ký' sau khi dán SĐT")
     p.add_argument("--wait-otp", action="store_true", help="Chờ lấy mã OTP sau khi mua số")
     p.add_argument("--auto-paste-otp", action="store_true", help="Tự dán mã OTP vào MuMu khi nhận được")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
     return p
 
 
-def select_mumu(controller: MuMuController, target: str | None):
+def select_instances(controller: MuMuController, target: str | None, all_running: bool) -> list[MuMuInstance]:
     running = controller.list_instances(only_running=True)
     if not running:
         raise MuMuError("Không có máy ảo MuMu nào đang chạy.")
+    if all_running:
+        return running
     if not target:
-        return running[0]
-    t = target.strip().lower()
-    for inst in running:
-        if inst.name.lower() == t or inst.index == t:
-            return inst
-    raise MuMuError(f"Không tìm thấy máy ảo đang chạy khớp '{target}'. Đang chạy: {[i.name for i in running]}")
+        return [running[0]]
+
+    wanted = [part.strip().lower() for part in target.split(",") if part.strip()]
+    selected: list[MuMuInstance] = []
+    for w in wanted:
+        match = next((i for i in running if i.name.lower() == w or i.index == w), None)
+        if not match:
+            raise MuMuError(f"Không tìm thấy máy ảo đang chạy khớp '{w}'. Đang chạy: {[i.name for i in running]}")
+        selected.append(match)
+    return selected
 
 
 def main() -> int:
@@ -55,8 +64,7 @@ def main() -> int:
         client = HupSMSClient(cfg.api_key, cfg.base_url)
 
         if args.balance:
-            bal = client.get_balance()
-            print(f"So du HupSMS: {bal:,} VND")
+            print(f"So du HupSMS: {client.get_balance():,} VND")
 
         if args.services is not None:
             services = client.find_services(args.services)
@@ -69,25 +77,29 @@ def main() -> int:
             print(f"Da huy don {args.cancel} | Hoan tien: {refund:,} VND")
             return 0
 
-        if args.buy:
+        if args.buy or args.macro_all:
             if not args.service_id:
                 raise HupSMSError("Vui lòng truyền --service-id (xem bằng --services VBAP)", code="MISSING_SERVICE_ID")
-            inst = select_mumu(mumu, args.mumu or cfg.default_instance)
-            order = client.rent_number(args.service_id, network=args.network, prefix=args.prefix)
-            phone_input = format_phone_for_input(order.phone, strip_leading_zero=args.strip_zero)
-            print(f"Da mua so: {order.phone} | orderId={order.order_id} | gia={order.price:,}d | con lai={order.balance:,}d")
-            note = mumu.paste_text(inst, phone_input, mode=args.mode, field_type="phone")
-            print(f"Da dan vao MuMu [{inst.name}]: {note}")
+            targets = select_instances(mumu, args.mumu, all_running=args.macro_all)
+            options = MacroOptions(
+                service_id=args.service_id,
+                network=args.network,
+                prefix=args.prefix,
+                paste_mode=args.mode,
+                strip_leading_zero=args.strip_zero,
+                auto_click_register=not args.no_auto_register,
+                wait_for_otp=args.wait_otp or args.macro_all,
+                auto_paste_otp=args.auto_paste_otp or args.macro_all,
+            )
+            runner = MultiMuMuMacroRunner(client, mumu, on_log=print)
+            runner.start_batch(targets, options)
+            results = runner.wait_all()
+            print("\n=== TONG KET MACRO ===")
+            for r in results:
+                print(f"  [{r.instance.name}] {r.phase} | SĐT={r.phone} | OTP={r.otp or '-'} | {r.note}")
+            return 0
 
-            if args.wait_otp:
-                print("Dang cho ma OTP...")
-                st = client.wait_for_otp(order.order_id, poll_interval=3.0, max_wait_seconds=240)
-                print(f"Ket qua OTP: status={st.status} | otp={st.otp} | sms={st.sms_content}")
-                if st.otp and args.auto_paste_otp:
-                    otp_note = mumu.paste_text(inst, st.otp, mode=args.mode, field_type="otp", clear_first=False)
-                    print(f"Da dan OTP vao MuMu [{inst.name}]: {otp_note}")
-
-        if not any([args.balance, args.services is not None, args.list_mumu, args.buy, args.cancel]):
+        if not any([args.balance, args.services is not None, args.list_mumu, args.buy, args.macro_all, args.cancel]):
             build_parser().print_help()
         return 0
     except (HupSMSError, MuMuError) as exc:
