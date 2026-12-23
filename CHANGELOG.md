@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.9.1] — 2026-12-23 22:36:08
+- **Release**: `v1.9.1 — Sua-loi-chua-bam-bo-qua-sau (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.9.0`)
+- **Summary**: Sua loi chua bam Bo qua sau buoc dat ten: check nen trang 2 ben (320/580,1352), cho 6.5s va guard lai truoc khi bam tab Ho so
+- **Diff Stat**: `1 file changed, 25 insertions(+), 10 deletions(-)`
+- **Key Files**:
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.9.0] — 2026-12-23 22:30:53
 - **Release**: `v1.9.0 — Them-tinh-nang-tao-vong-lap-n (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.8.2`)

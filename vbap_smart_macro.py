@@ -300,8 +300,11 @@ class VBAPSmartMacro:
                 return "task_complete"
 
             # 'Hoàn thiện hồ sơ của bạn' modal on top of NewsfeedScreen
+            # Check clean white wings (320, 1352) & (580, 1352) so gray text of 'Bỏ qua' at x=450 NEVER breaks the check!
             p_blue = px(450, 1272)
-            p_white = px(450, 1352)
+            p_wleft = px(320, 1352)
+            p_wright = px(580, 1352)
+            p_wbelow = px(450, 1386)
             avg_tl = (tl[0] + tl[1] + tl[2]) / 3.0
             avg_tr = (tr[0] + tr[1] + tr[2]) / 3.0
             if (
@@ -310,7 +313,9 @@ class VBAPSmartMacro:
                 and p_blue[0] < 120
                 and 95 <= p_blue[1] <= 200
                 and p_blue[2] > 200
-                and min(p_white) > 205
+                and min(p_wleft) > 220
+                and min(p_wright) > 220
+                and min(p_wbelow) > 220
             ):
                 return "complete_profile"
         except Exception:
@@ -382,22 +387,28 @@ class VBAPSmartMacro:
                 pass
 
             self.mumu.adb_tap(serial, input_pt[0], input_pt[1])
-            time.sleep(0.2)
-            self.mumu.input_unicode_text(inst, name)
             time.sleep(0.25)
+            self.mumu.input_unicode_text(inst, name)
+            time.sleep(0.35)
             # Hide keyboard cleanly (full Activity, NOT a bottom sheet)
             self.mumu._adb(["shell", "input", "keyevent", "111"], serial=serial)
-            time.sleep(0.2)
+            time.sleep(0.25)
             self.mumu.adb_tap(serial, next_pt[0], next_pt[1])
             parts.append(f"Đặt tên='{name}' → Tiếp tục")
 
             # Wait for NewsfeedScreen transition after submitting display name
-            self._wait_for_activity(serial, ("NewsfeedScreen", "ProfileScreen"), timeout=8.0, stop_check=stop_check)
-            time.sleep(0.45)
+            self._wait_for_activity(serial, ("NewsfeedScreen", "ProfileScreen"), timeout=10.0, stop_check=stop_check)
+            time.sleep(0.8)
 
-        # Always check for 'Hoàn thiện hồ sơ của bạn' menu (or stray task-complete modal)
-        dismissed = self.dismiss_overlay_popups(serial, max_wait=2.5 if parts else 0.8, stop_check=stop_check)
+        # Wait reliably for 'Hoàn thiện hồ sơ của bạn' popup to fade in (can take 2-5s on fresh account!)
+        dismissed = self.dismiss_overlay_popups(serial, max_wait=6.5 if parts else 1.8, stop_check=stop_check)
+        # Double-check popup truly closed before continuing to ProfileScreen
         if dismissed:
+            for _ in range(3):
+                if self._check_and_tap_overlay(serial):
+                    time.sleep(0.4)
+                else:
+                    break
             parts.append(f"Bỏ qua popup ({', '.join(dismissed)})")
         return " | ".join(parts) if parts else "Đã qua bước đặt tên"
 
@@ -467,9 +478,13 @@ class VBAPSmartMacro:
                 time.sleep(0.45)
                 continue
             if act == "NewsfeedScreen":
+                # Guard: if 'Hoàn thiện hồ sơ' popup arrived late, dismiss it BEFORE tapping Hồ sơ tab!
+                if self._check_and_tap_overlay(serial):
+                    time.sleep(0.45)
+                    continue
                 # Bottom bar 6th tab (Hồ sơ) — uiautomator often busy on Newsfeed due to video/animations
                 self.mumu.adb_tap(serial, 825, 1538)
-                time.sleep(0.55)
+                time.sleep(0.75)
                 continue
             # Handle popups or unknown transitional screens
             if not self._dismiss_popups(serial):
