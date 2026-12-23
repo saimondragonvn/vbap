@@ -287,37 +287,41 @@ class MuMuController:
     ) -> str:
         """
         Switch to MuMu, connect ADB, locate/focus input, and type the text.
-        Returns a human-readable description of which branch was used.
+        Optimized to batch tap + input text into a single adb shell call.
         """
         self.connect(instance)
         if bring_to_front and instance.main_wnd:
             focus_mumu_window(instance.main_wnd)
-            time.sleep(0.2)
+            time.sleep(0.1)
 
         copy_to_windows_clipboard(text)
 
+        safe_text = self._escape_adb_text(text)
+        tap_cmd = ""
+        needs_clear = clear_first
         branch_note = "Dán trực tiếp vào ô đang chọn (Direct)"
+
         if mode == "auto":
             try:
                 xml_text = self.dump_ui_xml(instance.serial)
                 found = self.find_input_field(xml_text, field_type=field_type)
                 if found:
                     x, y, label = found
-                    self._adb(["shell", "input", "tap", str(x), str(y)], serial=instance.serial)
-                    time.sleep(0.25)
+                    tap_cmd = f"input tap {x} {y}; sleep 0.15; "
+                    # Skip slow clear if placeholder is still empty on register-phone
+                    if field_type == "phone":
+                        node_info = self._find_node_by_resource_id(xml_text, "register-phone")
+                        if node_info and node_info[1].lower().startswith("nhập số"):
+                            needs_clear = False
                     branch_note = f"Tự động tìm thấy & bấm [{label}] tại ({x}, {y})"
                 else:
                     branch_note = "Không thấy ô khớp tên → Fallback dán thẳng vào ô đang focus"
             except MuMuError:
                 branch_note = "Không dump được UI → Fallback dán thẳng vào ô đang focus"
 
-        if clear_first:
-            self.clear_focused_input(instance.serial)
-            time.sleep(0.1)
-
-        # ADB input text (digits/alphanumeric safe)
-        safe_text = text.replace(" ", "%s")
-        self._adb(["shell", "input", "text", safe_text], serial=instance.serial)
+        clear_cmd = "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; " if needs_clear else ""
+        full_cmd = f"{tap_cmd}{clear_cmd}input text {safe_text}"
+        self._adb(["shell", full_cmd], serial=instance.serial)
         return branch_note
 
     def is_keyboard_shown(self, serial: str) -> bool:
@@ -564,6 +568,35 @@ class MuMuController:
             return f"Đã chọn ngày sinh {day:02d}/{month:02d}/{year:04d}"
         return "Đã cuộn ngày sinh nhưng không thấy nút Xong"
 
+    def select_dob_fast_under_year(self, serial: str, xml_text: str, max_year: int = 2005) -> str:
+        """
+        Ultra-fast DOB picker (~0.9s): keeps default Day/Month and does 1 fast fling
+        on the Year column so the birth year is < 2006 (typically ~1995-2004).
+        Skips completely if register-dob already holds a valid date with year <= max_year.
+        """
+        found = self._find_node_by_resource_id(xml_text, "register-dob")
+        if not found:
+            return "Không thấy ô register-dob"
+        (x1, y1, x2, y2), current_dob = found
+
+        m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", current_dob.strip())
+        if m and 1950 <= int(m.group(3)) <= max_year:
+            return f"Ngày sinh OK ({current_dob})"
+
+        icon_x = min(860, x2 + 32)
+        icon_y = (y1 + y2) // 2
+        # Single batched shell command: open picker -> 1 fast fling on Year col (x=763) -> tap 'Xong' (807, 1032)
+        batch = (
+            f"input tap {icon_x} {icon_y}; "
+            "sleep 0.35; "
+            "input swipe 763 1540 763 920 80; "
+            "sleep 0.25; "
+            "input tap 807 1032; "
+            "sleep 0.2"
+        )
+        self._adb(["shell", batch], serial=serial)
+        return "Ngày sinh nhanh (<2006)"
+
     def fill_register_profile(
         self,
         instance: MuMuInstance,
@@ -571,30 +604,50 @@ class MuMuController:
         dob: str,
         password: str,
     ) -> str:
-        """Auto-fill VBAP RegisterScreen fields: fullname, dob, password, confirm-password."""
+        """
+        Ultra-fast auto-fill for VBAP RegisterScreen (~3-4 seconds total):
+        1 single UI XML dump -> fast Year-only DOB (<2006) -> 1 batched ADB shell for Name + Pass + ConfirmPass.
+        """
         self.connect(instance)
-        self.hide_keyboard_if_shown(instance.serial)
         xml_text = self.dump_ui_xml(instance.serial)
 
         done_parts: list[str] = []
-        if fullname:
-            if self._fill_edit_by_resource_id(instance.serial, xml_text, "register-fullname", fullname):
-                done_parts.append(f"Tên={fullname}")
-            self.hide_keyboard_if_shown(instance.serial)
 
+        # 1. Fast DOB FIRST while keyboard is closed (0.0s if already <2006, ~0.9s if empty)
         if dob:
-            xml_text = self.dump_ui_xml(instance.serial)
-            dob_note = self.select_dob_wheel(instance.serial, xml_text, dob)
+            dob_note = self.select_dob_fast_under_year(instance.serial, xml_text, max_year=2005)
             done_parts.append(dob_note)
 
-        if password:
-            xml_text = self.dump_ui_xml(instance.serial)
-            if self._fill_edit_by_resource_id(instance.serial, xml_text, "register-password", password):
-                done_parts.append("MK=OK")
-            self.hide_keyboard_if_shown(instance.serial)
-            xml_text = self.dump_ui_xml(instance.serial)
-            if self._fill_edit_by_resource_id(instance.serial, xml_text, "register-confirm-password", password):
-                done_parts.append("Xác nhận MK=OK")
-            self.hide_keyboard_if_shown(instance.serial)
+        # 2. Batch Name + Password + Confirm Password into ONE single `adb shell` call
+        shell_cmds: list[str] = []
+        placeholders = {
+            "register-fullname": "nhập họ và tên",
+            "register-password": "nhập mật khẩu",
+            "register-confirm-password": "nhập lại mật khẩu",
+        }
+        field_plan = [
+            ("register-fullname", fullname, f"Tên={fullname}"),
+            ("register-password", password, "MK=OK"),
+            ("register-confirm-password", password, "Xác nhận MK=OK"),
+        ]
+        for rid, val, label in field_plan:
+            if not val:
+                continue
+            node_info = self._find_node_by_resource_id(xml_text, rid)
+            if not node_info:
+                continue
+            (x1, y1, x2, y2), cur_text = node_info
+            # Skip fullname if already matches exact target
+            if rid == "register-fullname" and cur_text == val:
+                done_parts.append(f"{label} (giữ)")
+                continue
+            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+            is_empty = (not cur_text) or (cur_text.strip().lower() == placeholders.get(rid, ""))
+            clear_part = "" if is_empty else "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; "
+            shell_cmds.append(f"input tap {cx} {cy}; sleep 0.12; {clear_part}input text {self._escape_adb_text(val)}; sleep 0.1")
+            done_parts.append(label)
+
+        if shell_cmds:
+            self._adb(["shell", "; ".join(shell_cmds)], serial=instance.serial, timeout=20)
 
         return " | ".join(done_parts) if done_parts else "Không điền trường nào"

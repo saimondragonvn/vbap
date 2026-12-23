@@ -136,7 +136,7 @@ class VBAPHupSMSApp(tk.Tk):
         self.fullname_var = tk.StringVar(value=self.cfg.default_fullname)
         ttk.Entry(form_box, textvariable=self.fullname_var, width=16).grid(row=0, column=2, padx=(4, 12), sticky="w")
 
-        ttk.Label(form_box, text="Ngày sinh:").grid(row=0, column=3, sticky="w")
+        ttk.Label(form_box, text="Năm sinh (<2006):").grid(row=0, column=3, sticky="w")
         self.dob_var = tk.StringVar(value=self.cfg.default_dob)
         ttk.Entry(form_box, textvariable=self.dob_var, width=12).grid(row=0, column=4, padx=(4, 12), sticky="w")
 

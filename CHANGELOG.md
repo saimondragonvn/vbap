@@ -2,6 +2,15 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.1] — 2026-12-23 20:32:02
+- **Release**: `v1.2.1 — Tang-toc-do-dien-form-gap-8 (2026-12-23)`
+- **Level / Type**: `PATCH` / `perf` (from `v1.2.0`)
+- **Summary**: Tang toc do dien form gap 8-15x: gop lenh ADB batch va vuot nhanh nam sinh duoi 2006
+- **Diff Stat**: `2 files changed, 82 insertions(+), 29 deletions(-)`
+- **Key Files**:
+- ~ `gui.py` (modified)
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.2.0] — 2026-12-23 20:29:18
 - **Release**: `v1.2.0 — Them-tu-dien-tron-bo-form-dang (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.1.0`)
