@@ -212,6 +212,72 @@ def _find_search_input(xml_text: str) -> tuple[int, int] | None:
     return None
 
 
+def _parse_vn_int(text: str) -> int | None:
+    """Parse Vietnamese formatted integer (e.g. '20', '1.278', '1,278') -> int."""
+    cleaned = (text or "").strip().replace(".", "").replace(",", "").replace(" ", "")
+    return int(cleaned) if cleaned.isdigit() else None
+
+
+def _read_profile_corn_balance(xml_text: str) -> int | None:
+    """Read exact corn balance displayed directly below 'Tổng số bắp' on ProfileScreen."""
+    root = _parse_xml(xml_text)
+    if root is None:
+        return None
+    label_rect: tuple[int, int, int, int] | None = None
+    numbers: list[tuple[tuple[int, int], int]] = []
+    for node in root.iter("node"):
+        if "TextView" not in node.attrib.get("class", ""):
+            continue
+        txt = (node.attrib.get("text") or "").strip()
+        rect = _parse_rect(node.attrib.get("bounds", ""))
+        if not txt or not rect:
+            continue
+        if "tổng số bắp" in txt.lower():
+            label_rect = rect
+        else:
+            val = _parse_vn_int(txt)
+            if val is not None:
+                numbers.append((_center(rect), val))
+
+    if label_rect is None:
+        return None
+    lx1, _ly1, lx2, ly2 = label_rect
+    candidates = [
+        (cy - ly2, val)
+        for (cx, cy), val in numbers
+        if (lx1 - 20) <= cx <= (lx2 + 20) and 0 <= (cy - ly2) <= 130
+    ]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def _read_post_corn_count(xml_text: str, corn_y: int) -> int | None:
+    """Read total corn counter on the right side of the same action bar row as 'Tặng bắp'."""
+    root = _parse_xml(xml_text)
+    if root is None:
+        return None
+    candidates: list[tuple[int, int]] = []
+    for node in root.iter("node"):
+        if "TextView" not in node.attrib.get("class", ""):
+            continue
+        txt = (node.attrib.get("text") or "").strip()
+        val = _parse_vn_int(txt)
+        if val is None:
+            continue
+        rect = _parse_rect(node.attrib.get("bounds", ""))
+        if not rect:
+            continue
+        cx, cy = _center(rect)
+        if cx >= 550 and abs(cy - corn_y) <= 45:
+            candidates.append((cx, val))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
 def _activity_name(focus_line: str) -> str:
     if not focus_line or "/" not in focus_line:
         return ""
@@ -920,6 +986,76 @@ class VBAPSmartMacro:
                 time.sleep(0.6)
         return _activity_name(self.mumu.get_current_focus(serial)) == "SearchScreen"
 
+    def wait_for_corn_balance(
+        self,
+        inst: MuMuInstance,
+        required_amount: int,
+        max_retries: int = 5,
+        retry_wait: float = 2.0,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> int | None:
+        """
+        Navigate to ProfileScreen and pull-to-refresh until 'Tổng số bắp' >= required_amount
+        (handles VBAP backend lag crediting the +10/+10 mission rewards).
+        Returns latest observed integer balance (or None if unreadable).
+        """
+        serial = inst.serial
+        if not self._goto_profile_screen(inst, stop_check=stop_check):
+            return None
+
+        last_balance: int | None = None
+        for attempt in range(max_retries + 1):
+            if stop_check and stop_check():
+                return last_balance
+            # Dismiss any delayed mission reward popup before reading balance
+            self._check_and_tap_overlay(serial)
+            try:
+                xml = self.mumu.dump_ui_xml(serial, timeout=6)
+                bal = _read_profile_corn_balance(xml)
+                if bal is not None:
+                    last_balance = bal
+                    if bal >= required_amount:
+                        return bal
+            except Exception:
+                pass
+            if attempt >= max_retries:
+                break
+            # Pull-to-refresh on ProfileScreen to force backend corn sync
+            self.mumu.adb_swipe(serial, 450, 620, 450, 1340, 320)
+            time.sleep(retry_wait)
+        return last_balance
+
+    def _tap_corn_tier(
+        self,
+        serial: str,
+        corn_pt: tuple[int, int],
+        tier: int,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Long-press 'Tặng bắp' and tap 'Tặng {tier} bắp'."""
+        cx, cy = corn_pt
+        self.mumu.adb_swipe(serial, cx, cy, cx, cy, 750)
+        time.sleep(0.35)
+        target_label = f"Tặng {tier} bắp"
+        amt_hit = self._wait_for_label(
+            serial,
+            (target_label,),
+            timeout=4.5,
+            require_clickable=True,
+            stop_check=stop_check,
+        ) or self._wait_for_label(
+            serial,
+            (str(tier),),
+            timeout=1.5,
+            exact=True,
+            stop_check=stop_check,
+        )
+        if not amt_hit:
+            return False
+        self.mumu.adb_tap(serial, amt_hit[0][0], amt_hit[0][1])
+        time.sleep(0.75)
+        return True
+
     def drop_corn_on_user(
         self,
         inst: MuMuInstance,
@@ -927,15 +1063,43 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
     ) -> str:
         """
-        Search for target_user -> open profile -> scroll to newest post ->
-        long-press 'Tặng bắp' -> tap 'Tặng {corn_amount} bắp' (e.g. 20).
+        1) Sync corn balance on ProfileScreen (pull-to-refresh if backend lagged crediting +20 bắp).
+        2) Search for target_user -> open profile -> scroll to newest post.
+        3) Long-press 'Tặng bắp' -> tap 'Tặng {amount} bắp' -> verify counter increased;
+           if insufficient corn after retry, safely step down to largest affordable tier (10 / 5)
+           or skip gracefully so Phase [6/6] Logout still runs cleanly.
         """
         target = (cfg.target_user or "").strip()
         if not target:
             return "Bỏ qua thả bắp (chưa nhập tên user)"
 
-        amount = int(cfg.corn_amount)
+        desired_amount = int(cfg.corn_amount)
         serial = inst.serial
+
+        # 0. Wait/refresh for backend corn credit BEFORE searching target user
+        avail_balance = self.wait_for_corn_balance(
+            inst,
+            required_amount=desired_amount,
+            max_retries=5,
+            retry_wait=2.0,
+            stop_check=stop_check,
+        )
+        if stop_check and stop_check():
+            return "Đã dừng trước khi thả bắp"
+
+        # If after 5 refreshes account still has < 5 bắp, skip gracefully instead of crashing Logout
+        if avail_balance is not None and avail_balance < 5:
+            return f"Chưa cộng đủ bắp (có {avail_balance}/{desired_amount}) → bỏ qua thả bắp"
+
+        # Choose candidate tiers to try: desired first, then smaller affordable tiers as safe fallback
+        all_tiers = (100, 50, 20, 10, 5)
+        if avail_balance is not None and avail_balance < desired_amount:
+            tiers_to_try = [t for t in all_tiers if t <= avail_balance]
+            if not tiers_to_try:
+                return f"Chưa đủ bắp (có {avail_balance}/{desired_amount}) → bỏ qua thả bắp"
+        else:
+            tiers_to_try = [desired_amount] + [t for t in all_tiers if t < desired_amount]
+
         if not self._goto_search_screen(inst, stop_check=stop_check):
             raise MuMuError("Không mở được màn hình Tìm kiếm (SearchScreen).")
 
@@ -952,7 +1116,6 @@ class VBAPSmartMacro:
 
         # 2. Find matching user row in search results (y >= 300)
         res_xml = self._safe_dump(serial)
-        # Prefer clickable row whose content-desc contains target user
         user_row = _find_node_by_labels(
             res_xml,
             (target,),
@@ -977,6 +1140,7 @@ class VBAPSmartMacro:
 
         # 4. Scroll down until 'Tặng bắp' button of the newest post appears in safe middle zone (250..1450)
         corn_pt: tuple[int, int] | None = None
+        before_count: int | None = None
         for _ in range(7):
             if stop_check and stop_check():
                 return "Đã dừng trước khi thả bắp"
@@ -994,6 +1158,7 @@ class VBAPSmartMacro:
                 )
                 if hit:
                     corn_pt = hit[0]
+                    before_count = _read_post_corn_count(p_xml, corn_pt[1])
                     break
             except Exception:
                 pass
@@ -1001,35 +1166,47 @@ class VBAPSmartMacro:
         if not corn_pt:
             raise MuMuError(f"Không tìm thấy nút 'Tặng bắp' trên bài viết mới nhất của '{target}'.")
 
-        # 5. Long-press 'Tặng bắp' for 750ms (safely above 500ms Android threshold) to reveal corn menu
-        cx, cy = corn_pt
-        self.mumu.adb_swipe(serial, cx, cy, cx, cy, 750)
-        time.sleep(0.35)
+        # 5. Try desired tier (retry once on lag/insufficient), then step down to affordable tier if needed
+        insufficient_words = ("không đủ", "chưa đủ", "số dư không", "not enough", "insufficient")
+        for idx, tier in enumerate(tiers_to_try):
+            attempts = 2 if idx == 0 else 1
+            for att in range(attempts):
+                if stop_check and stop_check():
+                    return "Đã dừng trước khi thả bắp"
+                if not self._tap_corn_tier(serial, corn_pt, tier, stop_check=stop_check):
+                    break
+                # Verify corn drop actually went through
+                try:
+                    after_xml = self.mumu.dump_ui_xml(serial, timeout=6)
+                except Exception:
+                    return f"Đã thả {tier} bắp cho '{target}'"
 
-        # 6. Wait for 'Tặng {amount} bắp' popup button and tap it
-        target_label = f"Tặng {amount} bắp"
-        amt_hit = self._wait_for_label(
-            serial,
-            (target_label,),
-            timeout=5.0,
-            require_clickable=True,
-            stop_check=stop_check,
+                low_after = after_xml.lower()
+                saw_error = any(w in low_after for w in insufficient_words)
+                after_count = _read_post_corn_count(after_xml, corn_pt[1])
+
+                # Dismiss any alert dialog ('OK'/'Đóng') before retrying
+                if saw_error:
+                    self._dismiss_popups(serial)
+
+                if (after_count is not None and before_count is not None and after_count > before_count):
+                    suffix = ""
+                    if tier != desired_amount:
+                        suffix = f" (app mới cộng {avail_balance or tier}/{desired_amount} bắp)"
+                    return f"Đã thả {tier} bắp cho '{target}'{suffix} ({before_count} → {after_count})"
+
+                if not saw_error and f"Tặng {tier} bắp" not in after_xml:
+                    suffix = f" (app mới cộng {avail_balance or tier}/{desired_amount} bắp)" if tier != desired_amount else ""
+                    return f"Đã thả {tier} bắp cho '{target}'{suffix}"
+
+                # Likely backend lag crediting corn -> wait briefly and retry
+                if att == 0 and attempts > 1:
+                    time.sleep(2.2)
+
+        return (
+            f"Chưa đủ bắp để tặng (hiện có {avail_balance if avail_balance is not None else '?'}/{desired_amount}) "
+            "→ bỏ qua thả bắp, sang Đăng xuất"
         )
-        if not amt_hit:
-            # Also try exact numeric label fallback ('20')
-            amt_hit = self._wait_for_label(
-                serial,
-                (str(amount),),
-                timeout=2.0,
-                exact=True,
-                stop_check=stop_check,
-            )
-        if not amt_hit:
-            raise MuMuError(f"Không thấy tùy chọn '{target_label}' sau khi nhấn giữ nút bắp.")
-
-        self.mumu.adb_tap(serial, amt_hit[0][0], amt_hit[0][1])
-        time.sleep(0.55)
-        return f"Đã thả {amount} bắp cho '{target}'"
 
     def logout_and_open_register(
         self,

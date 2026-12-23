@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.9.2] — 2026-12-23 22:48:17
+- **Release**: `v1.9.2 — Fix-loi-app-chua-kip-cong-du (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.9.1`)
+- **Summary**: Fix loi app chua kip cong du 20 bap: tu keo refresh ProfileScreen cho du bap, thu lai va tu ha muc bap (10/5) hoac bo qua an toan sang Dang xuat
+- **Diff Stat**: `1 file changed, 208 insertions(+), 31 deletions(-)`
+- **Key Files**:
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.9.1] — 2026-12-23 22:36:08
 - **Release**: `v1.9.1 — Sua-loi-chua-bam-bo-qua-sau (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.9.0`)
