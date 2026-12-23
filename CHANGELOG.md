@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.6.0] — 2026-12-23 21:55:02
+- **Release**: `v1.6.0 — Them-buoc-tim-user-giahoai-trong-env (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.5.0`)
+- **Summary**: Them buoc tim user (giahoai trong .env/GUI), cuon bai moi nhat, nhan giu bap va tha 20 bap vao Smart Macro VBAP
+- **Diff Stat**: `5 files changed, 249 insertions(+), 1 deletion(-)`
+- **Key Files**:
+- ~ `.env.example` (modified)
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.5.0] — 2026-12-23 21:51:18
 - **Release**: `v1.5.0 — Them-buoc-dang-bai-tho-kem-anh (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.4.0`)

@@ -52,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-post", action="store_true", help="Bỏ qua bước đăng bài trong Smart Macro")
     p.add_argument("--post-image", type=int, default=5, help="Số thứ tự ảnh trong thư viện khi đăng bài (mặc định: 5)")
     p.add_argument("--post-file", type=str, default=None, help="File txt chứa nội dung bài đăng (mặc định: default_post.txt)")
+    p.add_argument("--target-user", type=str, default=None, help="Tên user cần tìm & thả bắp (mặc định lấy từ .env: giahoai)")
+    p.add_argument("--corn-amount", type=int, default=None, choices=(5, 10, 20, 50, 100), help="Số bắp muốn thả (mặc định: 20)")
+    p.add_argument("--no-corn", action="store_true", help="Bỏ qua bước tìm user & thả bắp trong Smart Macro")
+    p.add_argument("--corn-only", action="store_true", help="Chỉ tìm user & thả bắp bài viết mới nhất")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
     return p
 
@@ -112,6 +116,19 @@ def main() -> int:
                 print(f"[{inst.name}] {note}")
             return 0
 
+        if args.corn_only:
+            targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
+            smart_cfg = SmartMacroConfig(
+                drop_corn=True,
+                target_user=args.target_user if args.target_user is not None else cfg.default_target_user,
+                corn_amount=args.corn_amount if args.corn_amount is not None else cfg.default_corn_amount,
+            )
+            smart = VBAPSmartMacro(mumu)
+            for inst in targets:
+                res = smart.drop_corn_on_user(inst, smart_cfg)
+                print(f"[{inst.name}] {res}")
+            return 0
+
         if args.smart_macro_only:
             targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
             post_text = load_default_post_text(Path(args.post_file) if args.post_file else DEFAULT_POST_FILE)
@@ -124,6 +141,9 @@ def main() -> int:
                 create_post=not args.no_post,
                 post_text=post_text,
                 post_image_number=args.post_image,
+                drop_corn=not args.no_corn,
+                target_user=args.target_user if args.target_user is not None else cfg.default_target_user,
+                corn_amount=args.corn_amount if args.corn_amount is not None else cfg.default_corn_amount,
             )
             smart = VBAPSmartMacro(mumu)
             for inst in targets:
@@ -171,6 +191,9 @@ def main() -> int:
                     create_post=not args.no_post,
                     post_text=load_default_post_text(Path(args.post_file) if args.post_file else DEFAULT_POST_FILE),
                     post_image_number=args.post_image,
+                    drop_corn=not args.no_corn,
+                    target_user=args.target_user if args.target_user is not None else cfg.default_target_user,
+                    corn_amount=args.corn_amount if args.corn_amount is not None else cfg.default_corn_amount,
                 ),
                 run_mmor_after_otp=mmor_path is not None and bool(args.mmor),
                 mmor_path=mmor_path,

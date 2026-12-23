@@ -44,6 +44,9 @@ class SmartMacroConfig:
     create_post: bool = True
     post_text: str = ""
     post_image_number: int = 5  # 1-based gallery photo index (5 = ảnh số 5)
+    drop_corn: bool = True
+    target_user: str = "giahoai"
+    corn_amount: int = 20  # 5 | 10 | 20 | 50 | 100
 
 
 def load_default_post_text(path: Path = DEFAULT_POST_FILE) -> str:
@@ -666,6 +669,148 @@ class VBAPSmartMacro:
         time.sleep(3.5)
         return f"Đã đăng bài + ảnh #{cfg.post_image_number}"
 
+    def _goto_search_screen(
+        self,
+        inst: MuMuInstance,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> bool:
+        serial = inst.serial
+        for _ in range(5):
+            if stop_check and stop_check():
+                return False
+            act = _activity_name(self.mumu.get_current_focus(serial))
+            if act == "SearchScreen":
+                return True
+            if act in ("ProfileSettingScreen", "EditProfileScreen", "UserProfileScreen"):
+                self.mumu.adb_tap(serial, 68, 104)
+                time.sleep(0.7)
+                continue
+            if act == "ProfileScreen":
+                self.mumu.adb_tap(serial, 68, 1540)  # Trang chủ tab
+                time.sleep(0.9)
+                continue
+            if act == "NewsfeedScreen":
+                # Scroll up gently to guarantee top header (Search icon) is visible
+                self.mumu.adb_swipe(serial, 450, 420, 450, 1280, 220)
+                time.sleep(0.55)
+                self.mumu.adb_tap(serial, 763, 112)
+                time.sleep(0.9)
+                continue
+            if not self._dismiss_popups(serial):
+                time.sleep(0.6)
+        return _activity_name(self.mumu.get_current_focus(serial)) == "SearchScreen"
+
+    def drop_corn_on_user(
+        self,
+        inst: MuMuInstance,
+        cfg: SmartMacroConfig,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> str:
+        """
+        Search for target_user -> open profile -> scroll to newest post ->
+        long-press 'Tặng bắp' -> tap 'Tặng {corn_amount} bắp' (e.g. 20).
+        """
+        target = (cfg.target_user or "").strip()
+        if not target:
+            return "Bỏ qua thả bắp (chưa nhập tên user)"
+
+        amount = int(cfg.corn_amount)
+        serial = inst.serial
+        if not self._goto_search_screen(inst, stop_check=stop_check):
+            raise MuMuError("Không mở được màn hình Tìm kiếm (SearchScreen).")
+
+        # 1. Focus Search EditText 'Tìm kiếm' and type target user
+        search_xml = self._safe_dump(serial)
+        s_node = _find_node_by_labels(search_xml, ("Tìm kiếm",), exact=False, max_y=200)
+        sx, sy = s_node[0] if s_node else (512, 104)
+        self.mumu.adb_tap(serial, sx, sy)
+        time.sleep(0.3)
+        self.mumu.input_unicode_text(inst, target)
+        time.sleep(0.35)
+        self.mumu._adb(["shell", "input", "keyevent", "66"], serial=serial)  # Enter / Search
+        time.sleep(1.2)
+
+        # 2. Find matching user row in search results (y >= 300)
+        res_xml = self._safe_dump(serial)
+        # Prefer clickable row whose content-desc contains target user
+        user_row = _find_node_by_labels(
+            res_xml,
+            (target,),
+            exact=False,
+            require_clickable=True,
+            min_y=290,
+        ) or _find_node_by_labels(
+            res_xml,
+            (target,),
+            exact=True,
+            min_y=290,
+        )
+        if not user_row:
+            raise MuMuError(f"Không tìm thấy người dùng '{target}' trong kết quả tìm kiếm.")
+        self.mumu.adb_tap(serial, user_row[0][0], user_row[0][1])
+
+        # 3. Wait for UserProfileScreen
+        prof_act = self._wait_for_activity(serial, ("UserProfileScreen",), timeout=8.0, stop_check=stop_check)
+        if prof_act != "UserProfileScreen":
+            raise MuMuError(f"Không mở được trang cá nhân của '{target}' (đang ở: {prof_act}).")
+        time.sleep(0.8)
+
+        # 4. Scroll down until 'Tặng bắp' button of the newest post appears in safe middle zone (250..1450)
+        corn_pt: tuple[int, int] | None = None
+        for _ in range(7):
+            if stop_check and stop_check():
+                return "Đã dừng trước khi thả bắp"
+            self.mumu.adb_swipe(serial, 450, 1280, 450, 460, 350)
+            time.sleep(0.65)
+            try:
+                p_xml = self.mumu.dump_ui_xml(serial, timeout=6)
+                hit = _find_node_by_labels(
+                    p_xml,
+                    ("Tặng bắp",),
+                    exact=True,
+                    require_clickable=True,
+                    min_y=220,
+                    max_y=1460,
+                )
+                if hit:
+                    corn_pt = hit[0]
+                    break
+            except Exception:
+                pass
+
+        if not corn_pt:
+            raise MuMuError(f"Không tìm thấy nút 'Tặng bắp' trên bài viết mới nhất của '{target}'.")
+
+        # 5. Long-press 'Tặng bắp' for 900ms to reveal 5/10/20/50/100 corn menu
+        cx, cy = corn_pt
+        self.mumu.adb_swipe(serial, cx, cy, cx, cy, 900)
+        time.sleep(0.55)
+
+        # 6. Wait for 'Tặng {amount} bắp' popup button and tap it
+        target_label = f"Tặng {amount} bắp"
+        amt_hit = self._wait_for_label(
+            serial,
+            (target_label,),
+            timeout=5.0,
+            require_clickable=True,
+            stop_check=stop_check,
+        )
+        if not amt_hit:
+            # Also try exact numeric label fallback ('20')
+            amt_hit = self._wait_for_label(
+                serial,
+                (str(amount),),
+                timeout=2.0,
+                exact=True,
+                stop_check=stop_check,
+            )
+        if not amt_hit:
+            raise MuMuError(f"Không thấy tùy chọn '{target_label}' sau khi nhấn giữ nút bắp.")
+
+        self.mumu.adb_tap(serial, amt_hit[0][0], amt_hit[0][1])
+        time.sleep(1.0)
+        return f"Đã thả {amount} bắp cho '{target}'"
+
     def run(
         self,
         inst: MuMuInstance,
@@ -673,7 +818,7 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
         on_step: Callable[[str], None] | None = None,
     ) -> str:
-        """Execute full VBAP Smart Macro: change avatar -> company & location -> create post."""
+        """Execute full VBAP Smart Macro: avatar -> company/location -> post -> drop corn on target user."""
         self.mumu.connect(inst)
         results: list[str] = []
 
@@ -697,5 +842,13 @@ class VBAPSmartMacro:
             if on_step:
                 on_step(f"Smart Macro: Đăng bài + ảnh #{cfg.post_image_number}...")
             results.append(self.create_post(inst, cfg, stop_check=stop_check))
+
+        if stop_check and stop_check():
+            return "Đã dừng Smart Macro"
+
+        if cfg.drop_corn and cfg.target_user.strip():
+            if on_step:
+                on_step(f"Smart Macro: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
+            results.append(self.drop_corn_on_user(inst, cfg, stop_check=stop_check))
 
         return " | ".join(results) if results else "Smart Macro hoàn tất"

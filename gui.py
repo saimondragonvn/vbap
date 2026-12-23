@@ -221,6 +221,26 @@ class VBAPHupSMSApp(tk.Tk):
         )
         self.lbl_post_preview.pack(side=tk.LEFT, padx=(8, 0))
 
+        corn_row = ttk.Frame(mmor_box)
+        corn_row.pack(fill=tk.X, pady=(0, 6))
+        self.smart_corn_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(corn_row, text="Thả bắp bài mới nhất của:", variable=self.smart_corn_var).pack(side=tk.LEFT, padx=(0, 6))
+
+        self.target_user_var = tk.StringVar(value=self.cfg.default_target_user)
+        ttk.Entry(corn_row, textvariable=self.target_user_var, width=18).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(corn_row, text="Số bắp:").pack(side=tk.LEFT)
+        self.corn_amount_var = tk.StringVar(value=str(self.cfg.default_corn_amount))
+        ttk.Combobox(
+            corn_row,
+            textvariable=self.corn_amount_var,
+            values=("5", "10", "20", "50", "100"),
+            state="readonly",
+            width=6,
+        ).pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Button(corn_row, text="Thả bắp thử (0đ)", command=self._run_corn_only_batch).pack(side=tk.RIGHT)
+
         mmor_row = ttk.Frame(mmor_box)
         mmor_row.pack(fill=tk.X)
         self.run_mmor_after_otp_var = tk.BooleanVar(value=True)
@@ -481,6 +501,10 @@ class VBAPHupSMSApp(tk.Tk):
             img_num = max(1, int(self.post_image_var.get().strip()))
         except ValueError:
             img_num = 5
+        try:
+            corn_amt = int(self.corn_amount_var.get().strip())
+        except ValueError:
+            corn_amt = 20
         return SmartMacroConfig(
             change_avatar=self.smart_avatar_var.get(),
             randomize_avatar=self.smart_rand_avatar_var.get(),
@@ -490,7 +514,44 @@ class VBAPHupSMSApp(tk.Tk):
             create_post=self.smart_post_var.get(),
             post_text=self._post_text_cache.strip(),
             post_image_number=img_num,
+            drop_corn=self.smart_corn_var.get(),
+            target_user=self.target_user_var.get().strip(),
+            corn_amount=corn_amt,
         )
+
+    def _run_corn_only_batch(self) -> None:
+        instances = self._get_checked_instances()
+        if not instances:
+            messagebox.showwarning("Chưa chọn máy ảo", "Hãy mở ít nhất 1 máy ảo MuMu và tích chọn ở mục 2.")
+            return
+        cfg = self._build_smart_macro_config()
+        self._standalone_mmor_stop.clear()
+        self.log(
+            f"=== THẢ {cfg.corn_amount} BẮP cho '{cfg.target_user}' trên {', '.join(i.name for i in instances)} ==="
+        )
+        for inst in instances:
+            st = EmulatorJobState(instance=inst, phase=f"Thả {cfg.corn_amount} bắp...")
+            self._on_job_state_update(st)
+
+            def _worker(target_inst: MuMuInstance = inst, target_st: EmulatorJobState = st) -> None:
+                try:
+                    smart = VBAPSmartMacro(self.mumu)
+                    res = smart.drop_corn_on_user(
+                        target_inst,
+                        cfg,
+                        stop_check=self._standalone_mmor_stop.is_set,
+                    )
+                    target_st.phase = "XONG Thả bắp"
+                    target_st.note = res
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] {res}")
+                except MuMuError as exc:
+                    target_st.phase = "LỖI Thả bắp"
+                    target_st.note = str(exc)
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] LỖI Thả bắp: {exc}")
+
+            threading.Thread(target=_worker, daemon=True).start()
 
     def _open_post_editor(self) -> None:
         win = tk.Toplevel(self)

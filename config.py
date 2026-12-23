@@ -64,6 +64,8 @@ class AppConfig:
     default_mmor_script: str = "VBAP(1).mmor"
     default_company: str = "Doanh Nghiệp Khác"
     default_location: str = "Hà Nội"
+    default_target_user: str = "giahoai"
+    default_corn_amount: int = 20
 
     @property
     def masked_api_key(self) -> str:
@@ -93,6 +95,11 @@ def load_config() -> AppConfig:
     default_mmor_script = os.getenv("MUMU_DEFAULT_MMOR", "VBAP(1).mmor").strip()
     default_company = os.getenv("VBAP_DEFAULT_COMPANY", "Doanh Nghiệp Khác").strip()
     default_location = os.getenv("VBAP_DEFAULT_LOCATION", "Hà Nội").strip()
+    default_target_user = os.getenv("VBAP_TARGET_USER", "giahoai").strip()
+    try:
+        default_corn_amount = int(os.getenv("VBAP_CORN_AMOUNT", "20").strip())
+    except ValueError:
+        default_corn_amount = 20
     return AppConfig(
         api_key=api_key,
         base_url=base_url,
@@ -105,4 +112,6 @@ def load_config() -> AppConfig:
         default_mmor_script=default_mmor_script,
         default_company=default_company,
         default_location=default_location,
+        default_target_user=default_target_user,
+        default_corn_amount=default_corn_amount,
     )
