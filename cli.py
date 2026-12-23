@@ -58,7 +58,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--corn-only", action="store_true", help="Chỉ tìm user & thả bắp bài viết mới nhất")
     p.add_argument("--no-logout", action="store_true", help="Không tự đăng xuất -> Vào làng -> Tạo tài khoản ở cuối vòng")
     p.add_argument("--logout-only", action="store_true", help="Chỉ Đăng xuất -> Vào làng -> Tạo tài khoản")
-    p.add_argument("--loops", type=int, default=1, help="Số vòng lặp tạo tài khoản liên tiếp trên mỗi máy (mặc định: 1)")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
     return p
 
@@ -213,7 +212,6 @@ def main() -> int:
                 run_mmor_after_otp=mmor_path is not None and bool(args.mmor),
                 mmor_path=mmor_path,
                 mmor_speed=args.mmor_speed,
-                loops=max(1, args.loops),
             )
             runner = MultiMuMuMacroRunner(client, mumu, on_log=print)
             runner.start_batch(targets, options)

@@ -122,10 +122,6 @@ class VBAPHupSMSApp(tk.Tk):
         )
         self.btn_run_macro.pack(side=tk.LEFT, padx=(0, 12))
 
-        ttk.Label(act_bar, text="Số vòng/máy:").pack(side=tk.LEFT)
-        self.loops_var = tk.StringVar(value="1")
-        ttk.Entry(act_bar, textvariable=self.loops_var, width=5, justify="center").pack(side=tk.LEFT, padx=(4, 12))
-
         ttk.Button(act_bar, text="■ Dừng tất cả", command=self._stop_all_macro).pack(side=tk.LEFT, padx=(0, 12))
 
         # Quick status badge showing active post-OTP mode + service
@@ -644,10 +640,6 @@ class VBAPHupSMSApp(tk.Tk):
         mmor_path = self._get_selected_mmor_path()
         post_mode = self.post_otp_mode_var.get()
         smart_cfg = self._build_smart_macro_config()
-        try:
-            loops = max(1, int(self.loops_var.get().strip()))
-        except ValueError:
-            loops = 1
 
         options = MacroOptions(
             service_id=svc.id,
@@ -668,11 +660,10 @@ class VBAPHupSMSApp(tk.Tk):
             run_mmor_after_otp=(post_mode == "mmor"),
             mmor_path=mmor_path,
             mmor_speed=self._get_mmor_speed(),
-            loops=loops,
         )
 
         self.log(
-            f"=== BẮT ĐẦU MACRO TRỌN GÓI ({loops} vòng/máy) cho {len(instances)} máy: "
+            f"=== BẮT ĐẦU MACRO TRỌN GÓI (1 lượt/máy) cho {len(instances)} máy: "
             f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} | Sau OTP: {post_mode} ==="
         )
         self.runner.start_batch(instances, options)

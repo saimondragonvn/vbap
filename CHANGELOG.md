@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.8.2] — 2026-12-23 22:28:50
+- **Release**: `v1.8.2 — Tang-toc-an-toan-smart-macro-polling (2026-12-23)`
+- **Level / Type**: `PATCH` / `perf` (from `v1.8.1`)
+- **Summary**: Tang toc an toan Smart Macro & polling (~25-35%) va bo hoan toan che do tao vong lap
+- **Diff Stat**: `5 files changed, 54 insertions(+), 85 deletions(-)`
+- **Key Files**:
+- ~ `README.md` (modified)
+- ~ `cli.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.8.1] — 2026-12-23 22:21:19
 - **Release**: `v1.8.1 — Thiet-ke-lai-giao-dien-gui-2 (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.8.0`)

@@ -48,11 +48,10 @@ class MacroOptions:
     run_mmor_after_otp: bool = True
     mmor_path: Path | None = None
     mmor_speed: float = 1.0
-    mmor_delay_after_otp: float = 1.5
-    poll_interval: float = 1.5
+    mmor_delay_after_otp: float = 0.7
+    poll_interval: float = 1.2
     max_wait_seconds: int = 240
-    rent_stagger_seconds: float = 0.6
-    loops: int = 1
+    rent_stagger_seconds: float = 0.35
 
 
 class MultiMuMuMacroRunner:
@@ -138,26 +137,10 @@ class MultiMuMuMacroRunner:
 
     def _run_single_emulator(self, inst: MuMuInstance, options: MacroOptions) -> None:
         st = self.states[inst.name]
-        total_loops = max(1, int(options.loops))
         try:
-            for loop_idx in range(1, total_loops + 1):
-                if self._stop_event.is_set():
-                    st.phase = "Đã dừng"
-                    st.is_done = True
-                    self._emit_state(st)
-                    return
-
-                loop_tag = f"[Vòng {loop_idx}/{total_loops}] " if total_loops > 1 else ""
-                if total_loops > 1:
-                    self._emit_log(f"[{inst.name}] === BẮT ĐẦU VÒNG {loop_idx}/{total_loops} ===")
-
-                finished_note = self._run_one_cycle(inst, st, options, loop_tag)
-                if finished_note == "STOPPED":
-                    return
-                if loop_idx < total_loops:
-                    # Wait briefly before starting next account (already back on RegisterScreen)
-                    time.sleep(0.8)
-
+            finished_note = self._run_one_cycle(inst, st, options, "")
+            if finished_note == "STOPPED":
+                return
             st.is_done = True
             self._emit_state(st)
         except (HupSMSError, MuMuError) as exc:
