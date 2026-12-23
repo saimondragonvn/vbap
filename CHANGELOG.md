@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.4] — 2026-12-23 20:51:34
+- **Release**: `v1.2.4 — Bat-chinh-xac-viewgroup-otp-input-container (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.2.3`)
+- **Summary**: Bat chinh xac ViewGroup otp-input-container (450, 399) va fallback khi UI dem nguoc khong dump duoc
+- **Diff Stat**: `1 file changed, 21 insertions(+), 3 deletions(-)`
+- **Key Files**:
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.2.3] — 2026-12-23 20:43:18
 - **Release**: `v1.2.3 — Sua-tu-dan-otp-cho-ca-man (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.2.2`)

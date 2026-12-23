@@ -214,7 +214,7 @@ class MuMuController:
         except ET.ParseError:
             return None
 
-        # Branch 0: Exact known VBAP resource-id match
+        # Branch 0: Exact known VBAP resource-id matches (including ViewGroup OTP container)
         if field_type == "phone":
             for node in root.iter("node"):
                 rid = (node.attrib.get("resource-id") or "").strip().lower()
@@ -222,6 +222,14 @@ class MuMuController:
                     center = self._parse_bounds(node.attrib.get("bounds", ""))
                     if center:
                         return center[0], center[1], "register-phone"
+        elif field_type == "otp":
+            for target_rid in ("otp-input-container", "field/code"):
+                for node in root.iter("node"):
+                    rid = (node.attrib.get("resource-id") or "").strip().lower()
+                    if rid == target_rid and node.attrib.get("enabled", "true") == "true":
+                        center = self._parse_bounds(node.attrib.get("bounds", ""))
+                        if center:
+                            return center[0], center[1], target_rid
 
         keywords = PHONE_KEYWORDS if field_type == "phone" else OTP_KEYWORDS
         edit_nodes: list[ET.Element] = []
@@ -369,17 +377,27 @@ class MuMuController:
                 found = self.find_input_field(xml_text, field_type=field_type)
                 if found:
                     x, y, label = found
-                    tap_cmd = f"input tap {x} {y}; sleep 0.22; "
+                    wait_sec = 0.35 if field_type == "otp" else 0.22
+                    tap_cmd = f"input tap {x} {y}; sleep {wait_sec}; "
                     # Skip slow clear if placeholder is still empty on register-phone
                     if field_type == "phone":
                         node_info = self._find_node_by_resource_id(xml_text, "register-phone")
                         if node_info and node_info[1].lower().startswith("nhập số"):
                             needs_clear = False
                     branch_note = f"Tự động tìm thấy & bấm [{label}] tại ({x}, {y})"
+                elif field_type == "otp":
+                    # Fallback to known VBAP otp-input-container center (450, 399) on 900x1600
+                    tap_cmd = "input tap 450 399; sleep 0.35; "
+                    branch_note = "Fallback bấm thẳng vùng otp-input-container (450, 399)"
                 else:
                     branch_note = "Không thấy ô khớp tên → Fallback dán thẳng vào ô đang focus"
             except MuMuError:
-                branch_note = "Không dump được UI → Fallback dán thẳng vào ô đang focus"
+                if field_type == "otp":
+                    # uiautomator dump often fails with 'could not get idle state' during OTP countdown
+                    tap_cmd = "input tap 450 399; sleep 0.35; "
+                    branch_note = "UI đang đếm ngược → Bấm thẳng vùng otp-input-container (450, 399)"
+                else:
+                    branch_note = "Không dump được UI → Fallback dán thẳng vào ô đang focus"
 
         clear_cmd = "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; " if needs_clear else ""
         full_cmd = f"{tap_cmd}{clear_cmd}input text {safe_text}"
