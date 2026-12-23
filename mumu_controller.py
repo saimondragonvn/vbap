@@ -185,16 +185,16 @@ class MuMuController:
                 return line.strip()
         return ""
 
-    def dump_ui_xml(self, serial: str) -> str:
+    def dump_ui_xml(self, serial: str, timeout: int = 12) -> str:
         # Remove previous dump first so a failed dump ('could not get idle state') NEVER returns stale XML
         dump_out = self._adb(
             ["shell", "rm -f /sdcard/vbap_ui_dump.xml; uiautomator dump /sdcard/vbap_ui_dump.xml"],
             serial=serial,
-            timeout=20,
+            timeout=timeout,
         )
         if "dumped to" not in dump_out.lower() or "error:" in dump_out.lower():
             raise MuMuError(f"Không dump được UI hiện tại: {dump_out.strip()}")
-        return self._adb(["shell", "cat", "/sdcard/vbap_ui_dump.xml"], serial=serial, timeout=15)
+        return self._adb(["shell", "cat", "/sdcard/vbap_ui_dump.xml"], serial=serial, timeout=10)
 
     @staticmethod
     def _parse_bounds(bounds: str) -> tuple[int, int] | None:
@@ -366,45 +366,29 @@ class MuMuController:
         needs_clear = clear_first
         branch_note = "Dán trực tiếp vào ô đang chọn (Direct)"
 
-        if mode == "auto":
+        if mode == "auto" and field_type == "otp":
+            # INSTANT OTP FAST-PATH (~0.4s):
+            # Do NOT call blocking `uiautomator dump` on VBAP's OTP screen (it hangs 10-15s
+            # waiting for idle state due to countdown/blinking cursor). Tap otp-input-container directly.
+            tap_cmd = "input tap 450 399; sleep 0.22; "
+            branch_note = "Dán OTP tức thì vào otp-input-container (450, 399)"
+        elif mode == "auto":
             try:
                 xml_text = self.dump_ui_xml(instance.serial)
-                # Dedicated multi-box OTP handler (e.g. 6 separate EditText boxes)
-                if field_type == "otp":
-                    otp_digits = re.sub(r"\D+", "", text)
-                    otp_boxes = self.find_otp_boxes(xml_text, len(otp_digits))
-                    if otp_boxes:
-                        box_cmds = [
-                            f"input tap {bx} {by}; sleep 0.1; input text {ch}"
-                            for (bx, by), ch in zip(otp_boxes, otp_digits)
-                        ]
-                        self._adb(["shell", "; ".join(box_cmds)], serial=instance.serial)
-                        return f"Tự động điền từng ô OTP ({len(otp_boxes)} ô)"
-
                 found = self.find_input_field(xml_text, field_type=field_type)
                 if found:
                     x, y, label = found
-                    wait_sec = 0.35 if field_type == "otp" else 0.22
-                    tap_cmd = f"input tap {x} {y}; sleep {wait_sec}; "
+                    tap_cmd = f"input tap {x} {y}; sleep 0.22; "
                     # Skip slow clear if placeholder is still empty on register-phone
                     if field_type == "phone":
                         node_info = self._find_node_by_resource_id(xml_text, "register-phone")
                         if node_info and node_info[1].lower().startswith("nhập số"):
                             needs_clear = False
                     branch_note = f"Tự động tìm thấy & bấm [{label}] tại ({x}, {y})"
-                elif field_type == "otp":
-                    # Fallback to known VBAP otp-input-container center (450, 399) on 900x1600
-                    tap_cmd = "input tap 450 399; sleep 0.35; "
-                    branch_note = "Fallback bấm thẳng vùng otp-input-container (450, 399)"
                 else:
                     branch_note = "Không thấy ô khớp tên → Fallback dán thẳng vào ô đang focus"
             except MuMuError:
-                if field_type == "otp":
-                    # uiautomator dump often fails with 'could not get idle state' during OTP countdown
-                    tap_cmd = "input tap 450 399; sleep 0.35; "
-                    branch_note = "UI đang đếm ngược → Bấm thẳng vùng otp-input-container (450, 399)"
-                else:
-                    branch_note = "Không dump được UI → Fallback dán thẳng vào ô đang focus"
+                branch_note = "Không dump được UI → Fallback dán thẳng vào ô đang focus"
 
         clear_cmd = "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; " if needs_clear else ""
         # For OTP digits, use hardware numeric keyevents (KEYCODE_0=7 .. KEYCODE_9=16)
@@ -836,12 +820,12 @@ class MuMuController:
         self,
         instance: MuMuInstance,
         timeout_seconds: float = 18.0,
-        poll_interval: float = 1.5,
+        poll_interval: float = 1.0,
         stop_check=None,
     ) -> tuple[bool, str]:
         """
         Verify that the app has transitioned away from the 'Nhập mã xác minh' OTP screen
-        (indicating OTP verification succeeded).
+        (indicating OTP verification succeeded). Uses fast focus check + short XML timeout.
         """
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
@@ -853,7 +837,7 @@ class MuMuController:
                 if focus and "RegisterScreen" not in focus and "VerifyOtp" not in focus:
                     return True, f"Đã qua màn hình OTP ({focus.split('/')[-1].rstrip('}')})"
 
-                xml_text = self.dump_ui_xml(instance.serial)
+                xml_text = self.dump_ui_xml(instance.serial, timeout=4)
                 still_on_otp = (
                     "otp-input-container" in xml_text
                     or "Nhập mã xác minh" in xml_text
@@ -861,7 +845,7 @@ class MuMuController:
                 )
                 if not still_on_otp:
                     return True, "Đã xác nhận OTP thành công (rời màn hình OTP)"
-            except MuMuError:
+            except (MuMuError, subprocess.TimeoutExpired):
                 pass
             time.sleep(poll_interval)
         return False, "Hết thời gian chờ chuyển màn hình sau OTP"

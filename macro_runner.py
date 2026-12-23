@@ -46,7 +46,7 @@ class MacroOptions:
     mmor_path: Path | None = None
     mmor_speed: float = 1.0
     mmor_delay_after_otp: float = 1.5
-    poll_interval: float = 3.0
+    poll_interval: float = 1.5
     max_wait_seconds: int = 240
     rent_stagger_seconds: float = 0.6
 
@@ -226,7 +226,6 @@ class MultiMuMuMacroRunner:
                 if options.auto_paste_otp:
                     st.phase = "5. Đang dán OTP..."
                     self._emit_state(st)
-                    time.sleep(0.4)
                     otp_note = self.mumu.paste_text(
                         instance=inst,
                         text=final_status.otp,

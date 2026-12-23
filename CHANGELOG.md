@@ -2,6 +2,15 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.3.1] — 2026-12-23 21:16:33
+- **Release**: `v1.3.1 — Dan-otp-tuc-thi-0-4s-bang (2026-12-23)`
+- **Level / Type**: `PATCH` / `perf` (from `v1.3.0`)
+- **Summary**: Dan OTP tuc thi (~0.4s) bang cach bo qua uiautomator dump bi treo 10-15s va giam poll OTP con 1.5s
+- **Diff Stat**: `2 files changed, 17 insertions(+), 34 deletions(-)`
+- **Key Files**:
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.3.0] — 2026-12-23 21:05:01
 - **Release**: `v1.3.0 — Tu-dong-xac-minh-qua-man-hinh (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.2.6`)
