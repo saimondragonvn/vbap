@@ -2,7 +2,7 @@
 
 Tool tự động hóa **trọn vòng khép kín** chạy song song nhiều máy ảo **MuMuPlayer 12** (`vbap1`, `vbap2`, ...), kết nối **HupSMS API v1** (mỗi máy nhận 1 số riêng biệt).
 
-## Quy trình khép kín 1 Macro (7 bước — 1 lượt sạch mỗi lần bấm)
+## Quy trình khép kín 1 Macro (7 bước + Tạo vòng lặp N lần hoặc ∞)
 
 0. **Điền form Đăng ký** (`RegisterScreen`): Họ tên, Mật khẩu, Xác nhận MK (gộp 1 lệnh ADB batch) + Ngày sinh `< 2006` (2 nhịp kéo mượt `320ms` + tự dò nút `Xong` + xác minh).
 1. **Mua số HupSMS riêng** (`_rent_lock`): Khóa tuần tự tránh trùng/rate-limit khi chạy nhiều máy ảo song song.
@@ -51,6 +51,12 @@ python gui.py
 ```powershell
 # Chạy trọn gói song song tất cả máy ảo đang mở (1 lượt/máy)
 python cli.py --macro-all --service-id 180205
+
+# Chạy lặp 5 vòng liên tiếp mỗi máy (nghỉ 1.0s giữa mỗi vòng)
+python cli.py --macro-all --service-id 180205 --loops 5 --loop-delay 1.0
+
+# Chạy lặp vô hạn (tự dừng khi hết số dư HupSMS hoặc bấm Ctrl+C)
+python cli.py --macro-all --service-id 180205 --infinite
 
 # Chỉ test từng phần (0đ)
 python cli.py --fill-only --mumu vbap1

@@ -120,9 +120,26 @@ class VBAPHupSMSApp(tk.Tk):
             cursor="hand2",
             command=self._run_macro_batch,
         )
-        self.btn_run_macro.pack(side=tk.LEFT, padx=(0, 12))
+        self.btn_run_macro.pack(side=tk.LEFT, padx=(0, 10))
 
-        ttk.Button(act_bar, text="■ Dừng tất cả", command=self._stop_all_macro).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(act_bar, text="Số vòng:").pack(side=tk.LEFT)
+        self.loops_var = tk.StringVar(value="1")
+        self.ent_loops = ttk.Spinbox(act_bar, from_=1, to=999, textvariable=self.loops_var, width=4, justify="center")
+        self.ent_loops.pack(side=tk.LEFT, padx=(3, 8))
+
+        self.infinite_loop_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            act_bar,
+            text="Lặp ∞",
+            variable=self.infinite_loop_var,
+            command=self._toggle_infinite_loop,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Label(act_bar, text="Nghỉ(s):").pack(side=tk.LEFT)
+        self.loop_delay_var = tk.StringVar(value="1.0")
+        ttk.Entry(act_bar, textvariable=self.loop_delay_var, width=4, justify="center").pack(side=tk.LEFT, padx=(3, 10))
+
+        ttk.Button(act_bar, text="■ Dừng tất cả", command=self._stop_all_macro).pack(side=tk.LEFT, padx=(0, 10))
 
         # Quick status badge showing active post-OTP mode + service
         self.lbl_quick_summary = ttk.Label(
@@ -339,18 +356,25 @@ class VBAPHupSMSApp(tk.Tk):
 
         self._update_quick_summary()
 
+    def _toggle_infinite_loop(self) -> None:
+        if hasattr(self, "ent_loops"):
+            state = tk.DISABLED if self.infinite_loop_var.get() else tk.NORMAL
+            self.ent_loops.configure(state=state)
+        self._update_quick_summary()
+
     def _update_quick_summary(self) -> None:
         if not hasattr(self, "lbl_quick_summary"):
             return
         mode_map = {
-            "smart": "Smart Macro 6 pha",
-            "mmor": "File .mmor",
-            "none": "Chỉ lấy OTP",
+            "smart": "Smart 6 pha",
+            "mmor": ".mmor",
+            "none": "Chỉ OTP",
         }
         mode_txt = mode_map.get(self.post_otp_mode_var.get(), "Smart")
+        loop_txt = "∞" if (hasattr(self, "infinite_loop_var") and self.infinite_loop_var.get()) else (self.loops_var.get().strip() if hasattr(self, "loops_var") else "1")
         svc = self._get_selected_service() if hasattr(self, "cmb_service") else None
         svc_txt = f"{svc.name} ({svc.price:,}đ)" if svc else "đang tải..."
-        self.lbl_quick_summary.configure(text=f"Sau OTP: {mode_txt}  |  DV: {svc_txt}")
+        self.lbl_quick_summary.configure(text=f"{mode_txt} | Lặp: {loop_txt} | {svc_txt}")
 
     # --- Logging & Initialization ---
     def log(self, msg: str) -> None:
@@ -640,6 +664,15 @@ class VBAPHupSMSApp(tk.Tk):
         mmor_path = self._get_selected_mmor_path()
         post_mode = self.post_otp_mode_var.get()
         smart_cfg = self._build_smart_macro_config()
+        try:
+            loops = max(1, int(self.loops_var.get().strip()))
+        except ValueError:
+            loops = 1
+        try:
+            loop_delay = max(0.0, float(self.loop_delay_var.get().strip()))
+        except ValueError:
+            loop_delay = 1.0
+        infinite = self.infinite_loop_var.get()
 
         options = MacroOptions(
             service_id=svc.id,
@@ -660,10 +693,14 @@ class VBAPHupSMSApp(tk.Tk):
             run_mmor_after_otp=(post_mode == "mmor"),
             mmor_path=mmor_path,
             mmor_speed=self._get_mmor_speed(),
+            loops=loops,
+            infinite_loop=infinite,
+            loop_delay_seconds=loop_delay,
         )
 
+        loop_label = "∞ vòng" if infinite else f"{loops} vòng"
         self.log(
-            f"=== BẮT ĐẦU MACRO TRỌN GÓI (1 lượt/máy) cho {len(instances)} máy: "
+            f"=== BẮT ĐẦU MACRO TRỌN GÓI ({loop_label}/máy, nghỉ {loop_delay:.1f}s) cho {len(instances)} máy: "
             f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} | Sau OTP: {post_mode} ==="
         )
         self.runner.start_batch(instances, options)

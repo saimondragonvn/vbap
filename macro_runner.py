@@ -52,6 +52,9 @@ class MacroOptions:
     poll_interval: float = 1.2
     max_wait_seconds: int = 240
     rent_stagger_seconds: float = 0.35
+    loops: int = 1
+    infinite_loop: bool = False
+    loop_delay_seconds: float = 1.0
 
 
 class MultiMuMuMacroRunner:
@@ -137,10 +140,58 @@ class MultiMuMuMacroRunner:
 
     def _run_single_emulator(self, inst: MuMuInstance, options: MacroOptions) -> None:
         st = self.states[inst.name]
+        infinite = bool(options.infinite_loop)
+        max_loops = max(1, int(options.loops))
+        loop_idx = 0
         try:
-            finished_note = self._run_one_cycle(inst, st, options, "")
-            if finished_note == "STOPPED":
-                return
+            while True:
+                if self._stop_event.is_set():
+                    st.phase = "Đã dừng"
+                    st.is_done = True
+                    self._emit_state(st)
+                    return
+
+                loop_idx += 1
+                if not infinite and loop_idx > max_loops:
+                    break
+
+                loop_tag = f"[Vòng {loop_idx}/∞] " if infinite else (f"[Vòng {loop_idx}/{max_loops}] " if max_loops > 1 else "")
+                if infinite or max_loops > 1:
+                    self._emit_log(
+                        f"[{inst.name}] === BẮT ĐẦU VÒNG {loop_idx}/{'∞' if infinite else max_loops} ==="
+                    )
+
+                try:
+                    finished_note = self._run_one_cycle(inst, st, options, loop_tag)
+                except HupSMSError as api_exc:
+                    # Stop looping immediately on fatal account/balance errors
+                    if api_exc.code in ("INSUFFICIENT_BALANCE", "MISSING_API_KEY", "INVALID_API_KEY", "UNAUTHORIZED"):
+                        raise
+                    st.phase = f"{loop_tag}LỖI API"
+                    st.note = str(api_exc)
+                    st.is_error = True
+                    self._emit_state(st)
+                    self._emit_log(f"[{inst.name}] {loop_tag}LỖI API: {api_exc}")
+                    if not infinite and loop_idx >= max_loops:
+                        break
+                    if self._stop_event.wait(max(0.5, options.loop_delay_seconds)):
+                        break
+                    continue
+
+                if finished_note == "STOPPED":
+                    return
+
+                has_more = infinite or loop_idx < max_loops
+                if has_more:
+                    delay = max(0.0, float(options.loop_delay_seconds))
+                    st.phase = f"{loop_tag}Nghỉ {delay:.1f}s rồi lặp..."
+                    self._emit_state(st)
+                    if self._stop_event.wait(delay):
+                        st.phase = "Đã dừng"
+                        st.is_done = True
+                        self._emit_state(st)
+                        return
+
             st.is_done = True
             self._emit_state(st)
         except (HupSMSError, MuMuError) as exc:
