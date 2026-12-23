@@ -52,6 +52,7 @@ class MacroOptions:
     poll_interval: float = 1.5
     max_wait_seconds: int = 240
     rent_stagger_seconds: float = 0.6
+    loops: int = 1
 
 
 class MultiMuMuMacroRunner:
@@ -137,193 +138,28 @@ class MultiMuMuMacroRunner:
 
     def _run_single_emulator(self, inst: MuMuInstance, options: MacroOptions) -> None:
         st = self.states[inst.name]
+        total_loops = max(1, int(options.loops))
         try:
-            # 0. Auto-fill Register form fields (fullname, dob, password, confirm-password) BEFORE spending money
-            if options.auto_fill_form and (options.fullname or options.dob or options.password):
-                st.phase = "0. Điền form đăng ký..."
-                self._emit_state(st)
-                form_note = self.mumu.fill_register_profile(
-                    instance=inst,
-                    fullname=options.fullname,
-                    dob=options.dob,
-                    password=options.password,
-                )
-                st.note = form_note
-                self._emit_log(f"[{inst.name}] Điền form: {form_note}")
-
-            # 1. Rent unique number
-            st.phase = "1. Đang mua số..."
-            self._emit_state(st)
-            order = self._rent_unique_number(inst.name, options)
-            st.order_id = order.order_id
-            st.phone = order.phone
-            st.price = order.price
-            st.balance_after = order.balance
-
-            # 2. Paste phone into MuMu (do NOT steal foreground wildly in multi-emulator batch)
-            st.phase = "2. Đang dán SĐT..."
-            self._emit_state(st)
-            phone_input = format_phone_for_input(order.phone, strip_leading_zero=options.strip_leading_zero)
-            paste_note = self.mumu.paste_text(
-                instance=inst,
-                text=phone_input,
-                mode=options.paste_mode,
-                field_type="phone",
-                clear_first=True,
-                bring_to_front=False,
-            )
-            st.note = paste_note
-            self._emit_log(f"[{inst.name}] Dán SĐT [{phone_input}] — {paste_note}")
-
-            # 3. Auto-click 'Đăng ký' button if enabled
-            if options.auto_click_register:
-                st.phase = "3. Bấm Đăng ký..."
-                self._emit_state(st)
-                time.sleep(0.4)
-                btn_note = self.mumu.tap_button(
-                    instance=inst,
-                    button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
-                    hide_keyboard=True,
-                    min_y=700,
-                )
-                if btn_note:
-                    st.note = btn_note
-                    self._emit_log(f"[{inst.name}] {btn_note}")
-                else:
-                    st.note = "Đã dán SĐT (không thấy nút Đăng ký)"
-                    self._emit_log(f"[{inst.name}] Không tìm thấy nút 'Đăng ký' — bạn có thể bấm tay.")
-
-            if not options.wait_for_otp:
-                st.phase = "Hoàn tất dán SĐT"
-                st.is_done = True
-                self._emit_state(st)
-                return
-
-            # 4. Poll OTP independently for this emulator
-            st.phase = "4. Chờ mã OTP..."
-            self._emit_state(st)
-
-            def _on_poll(order_st: OrderStatus, attempt: int) -> None:
-                if order_st.status == "pending":
-                    st.phase = f"4. Chờ OTP (lần {attempt})..."
+            for loop_idx in range(1, total_loops + 1):
+                if self._stop_event.is_set():
+                    st.phase = "Đã dừng"
+                    st.is_done = True
                     self._emit_state(st)
+                    return
 
-            final_status = self.client.wait_for_otp(
-                order_id=order.order_id,
-                poll_interval=options.poll_interval,
-                max_wait_seconds=options.max_wait_seconds,
-                stop_check=self._stop_event.is_set,
-                on_poll=_on_poll,
-            )
+                loop_tag = f"[Vòng {loop_idx}/{total_loops}] " if total_loops > 1 else ""
+                if total_loops > 1:
+                    self._emit_log(f"[{inst.name}] === BẮT ĐẦU VÒNG {loop_idx}/{total_loops} ===")
 
-            if self._stop_event.is_set():
-                st.phase = "Đã dừng chờ"
-                st.is_done = True
-                self._emit_state(st)
-                return
+                finished_note = self._run_one_cycle(inst, st, options, loop_tag)
+                if finished_note == "STOPPED":
+                    return
+                if loop_idx < total_loops:
+                    # Wait briefly before starting next account (already back on RegisterScreen)
+                    time.sleep(0.8)
 
-            if final_status.otp:
-                st.otp = final_status.otp
-                copy_to_windows_clipboard(final_status.otp)
-                self._emit_log(f"[{inst.name}] NHẬN OTP: {final_status.otp} ({final_status.sms_content or ''})")
-                if options.auto_paste_otp:
-                    st.phase = "5. Đang dán OTP..."
-                    self._emit_state(st)
-                    otp_note = self.mumu.paste_text(
-                        instance=inst,
-                        text=final_status.otp,
-                        mode=options.paste_mode,
-                        field_type="otp",
-                        clear_first=False,
-                        bring_to_front=False,
-                    )
-                    st.note = f"OTP {final_status.otp} — {otp_note}"
-                    self._emit_log(f"[{inst.name}] Đã dán OTP [{final_status.otp}] — {otp_note}")
-                    if options.auto_click_confirm_otp:
-                        time.sleep(0.3)
-                        c_note = self.mumu.tap_button(
-                            instance=inst,
-                            button_texts=("Xác nhận", "Xác thực", "Tiếp tục", "Hoàn tất"),
-                            hide_keyboard=True,
-                            min_y=600,
-                        )
-                        if c_note:
-                            self._emit_log(f"[{inst.name}] {c_note}")
-
-                    # 6. Verify OTP succeeded, then run Smart Macro or MuMu .mmor macro
-                    should_post = (
-                        (options.post_otp_mode == "smart" and options.smart_macro is not None)
-                        or (options.post_otp_mode == "mmor" and options.run_mmor_after_otp and options.mmor_path)
-                    )
-                    if should_post:
-                        st.phase = "6. Xác nhận qua OTP..."
-                        self._emit_state(st)
-                        ok_otp, confirm_note = self.mumu.wait_until_otp_confirmed(
-                            inst,
-                            timeout_seconds=18.0,
-                            poll_interval=1.0,
-                            stop_check=self._stop_event.is_set,
-                        )
-                        self._emit_log(f"[{inst.name}] {confirm_note}")
-                        if ok_otp and not self._stop_event.is_set():
-                            time.sleep(options.mmor_delay_after_otp)
-                            if options.post_otp_mode == "smart" and options.smart_macro is not None:
-                                smart = VBAPSmartMacro(self.mumu)
-
-                                def _on_smart(phase_text: str) -> None:
-                                    st.phase = f"7. {phase_text}"
-                                    self._emit_state(st)
-                                    self._emit_log(f"[{inst.name}] {phase_text}")
-
-                                res = smart.run(
-                                    inst,
-                                    options.smart_macro,
-                                    stop_check=self._stop_event.is_set,
-                                    on_step=_on_smart,
-                                )
-                                st.note = res
-                                st.phase = "XONG (OTP + Smart)" if not self._stop_event.is_set() else "Đã dừng Macro"
-                                st.is_done = True
-                                self._emit_state(st)
-                                self._emit_log(f"[{inst.name}] {res}")
-                                return
-
-                            assert options.mmor_path is not None
-                            player = MmorPlayer(self.mumu)
-                            mmor_name = options.mmor_path.stem
-
-                            def _on_mmor_step(idx: int, total: int, _step: MmorStep) -> None:
-                                st.phase = f"7. Macro {mmor_name} ({idx}/{total})"
-                                self._emit_state(st)
-
-                            self._emit_log(
-                                f"[{inst.name}] Bắt đầu chạy macro [{options.mmor_path.name}] (tốc độ {options.mmor_speed}x)..."
-                            )
-                            mmor_result = player.play(
-                                instance=inst,
-                                mmor_path=options.mmor_path,
-                                speed=options.mmor_speed,
-                                stop_check=self._stop_event.is_set,
-                                on_progress=_on_mmor_step,
-                            )
-                            st.note = mmor_result
-                            st.phase = "XONG (OTP + Macro)" if not self._stop_event.is_set() else "Đã dừng Macro"
-                            st.is_done = True
-                            self._emit_state(st)
-                            self._emit_log(f"[{inst.name}] {mmor_result}")
-                            return
-                        else:
-                            st.note = f"OTP {final_status.otp} — {confirm_note}"
-                st.phase = "XONG (Có OTP)"
-                st.is_done = True
-                self._emit_state(st)
-            else:
-                st.phase = f"Kết thúc ({final_status.status})"
-                st.note = "Không nhận được OTP"
-                st.is_done = True
-                self._emit_state(st)
-                self._emit_log(f"[{inst.name}] Đơn {order.order_id} kết thúc: {final_status.status}")
-
+            st.is_done = True
+            self._emit_state(st)
         except (HupSMSError, MuMuError) as exc:
             st.phase = "LỖI"
             st.note = str(exc)
@@ -331,3 +167,194 @@ class MultiMuMuMacroRunner:
             st.is_done = True
             self._emit_state(st)
             self._emit_log(f"[{inst.name}] LỖI: {exc}")
+
+    def _run_one_cycle(
+        self,
+        inst: MuMuInstance,
+        st: EmulatorJobState,
+        options: MacroOptions,
+        loop_tag: str,
+    ) -> str:
+        # 0. Auto-fill Register form fields (fullname, dob, password, confirm-password) BEFORE spending money
+        if options.auto_fill_form and (options.fullname or options.dob or options.password):
+            st.phase = f"{loop_tag}0. Điền form đăng ký..."
+            self._emit_state(st)
+            form_note = self.mumu.fill_register_profile(
+                instance=inst,
+                fullname=options.fullname,
+                dob=options.dob,
+                password=options.password,
+            )
+            st.note = form_note
+            self._emit_log(f"[{inst.name}] {loop_tag}Điền form: {form_note}")
+
+        # 1. Rent unique number
+        st.phase = f"{loop_tag}1. Đang mua số..."
+        self._emit_state(st)
+        order = self._rent_unique_number(inst.name, options)
+        st.order_id = order.order_id
+        st.phone = order.phone
+        st.otp = ""
+        st.price = order.price
+        st.balance_after = order.balance
+
+        # 2. Paste phone into MuMu (do NOT steal foreground wildly in multi-emulator batch)
+        st.phase = f"{loop_tag}2. Đang dán SĐT..."
+        self._emit_state(st)
+        phone_input = format_phone_for_input(order.phone, strip_leading_zero=options.strip_leading_zero)
+        paste_note = self.mumu.paste_text(
+            instance=inst,
+            text=phone_input,
+            mode=options.paste_mode,
+            field_type="phone",
+            clear_first=True,
+            bring_to_front=False,
+        )
+        st.note = paste_note
+        self._emit_log(f"[{inst.name}] {loop_tag}Dán SĐT [{phone_input}] — {paste_note}")
+
+        # 3. Auto-click 'Đăng ký' button if enabled
+        if options.auto_click_register:
+            st.phase = f"{loop_tag}3. Bấm Đăng ký..."
+            self._emit_state(st)
+            time.sleep(0.4)
+            btn_note = self.mumu.tap_button(
+                instance=inst,
+                button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
+                hide_keyboard=True,
+                min_y=700,
+            )
+            if btn_note:
+                st.note = btn_note
+                self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
+            else:
+                st.note = "Đã dán SĐT (không thấy nút Đăng ký)"
+                self._emit_log(f"[{inst.name}] {loop_tag}Không tìm thấy nút 'Đăng ký' — bạn có thể bấm tay.")
+
+        if not options.wait_for_otp:
+            st.phase = f"{loop_tag}Hoàn tất dán SĐT"
+            self._emit_state(st)
+            return "OK"
+
+        # 4. Poll OTP independently for this emulator
+        st.phase = f"{loop_tag}4. Chờ mã OTP..."
+        self._emit_state(st)
+
+        def _on_poll(order_st: OrderStatus, attempt: int) -> None:
+            if order_st.status == "pending":
+                st.phase = f"{loop_tag}4. Chờ OTP (lần {attempt})..."
+                self._emit_state(st)
+
+        final_status = self.client.wait_for_otp(
+            order_id=order.order_id,
+            poll_interval=options.poll_interval,
+            max_wait_seconds=options.max_wait_seconds,
+            stop_check=self._stop_event.is_set,
+            on_poll=_on_poll,
+        )
+
+        if self._stop_event.is_set():
+            st.phase = f"{loop_tag}Đã dừng chờ"
+            st.is_done = True
+            self._emit_state(st)
+            return "STOPPED"
+
+        if not final_status.otp:
+            st.phase = f"{loop_tag}Kết thúc ({final_status.status})"
+            st.note = "Không nhận được OTP"
+            self._emit_state(st)
+            self._emit_log(f"[{inst.name}] {loop_tag}Đơn {order.order_id} kết thúc: {final_status.status}")
+            return "NO_OTP"
+
+        st.otp = final_status.otp
+        copy_to_windows_clipboard(final_status.otp)
+        self._emit_log(f"[{inst.name}] {loop_tag}NHẬN OTP: {final_status.otp} ({final_status.sms_content or ''})")
+        if options.auto_paste_otp:
+            st.phase = f"{loop_tag}5. Đang dán OTP..."
+            self._emit_state(st)
+            otp_note = self.mumu.paste_text(
+                instance=inst,
+                text=final_status.otp,
+                mode=options.paste_mode,
+                field_type="otp",
+                clear_first=False,
+                bring_to_front=False,
+            )
+            st.note = f"OTP {final_status.otp} — {otp_note}"
+            self._emit_log(f"[{inst.name}] {loop_tag}Đã dán OTP [{final_status.otp}] — {otp_note}")
+            if options.auto_click_confirm_otp:
+                time.sleep(0.3)
+                c_note = self.mumu.tap_button(
+                    instance=inst,
+                    button_texts=("Xác nhận", "Xác thực", "Tiếp tục", "Hoàn tất"),
+                    hide_keyboard=True,
+                    min_y=600,
+                )
+                if c_note:
+                    self._emit_log(f"[{inst.name}] {loop_tag}{c_note}")
+
+            # 6. Verify OTP succeeded, then run Smart Macro or MuMu .mmor macro
+            should_post = (
+                (options.post_otp_mode == "smart" and options.smart_macro is not None)
+                or (options.post_otp_mode == "mmor" and options.run_mmor_after_otp and options.mmor_path)
+            )
+            if should_post:
+                st.phase = f"{loop_tag}6. Xác nhận qua OTP..."
+                self._emit_state(st)
+                ok_otp, confirm_note = self.mumu.wait_until_otp_confirmed(
+                    inst,
+                    timeout_seconds=18.0,
+                    poll_interval=1.0,
+                    stop_check=self._stop_event.is_set,
+                )
+                self._emit_log(f"[{inst.name}] {loop_tag}{confirm_note}")
+                if ok_otp and not self._stop_event.is_set():
+                    time.sleep(options.mmor_delay_after_otp)
+                    if options.post_otp_mode == "smart" and options.smart_macro is not None:
+                        smart = VBAPSmartMacro(self.mumu)
+
+                        def _on_smart(phase_text: str) -> None:
+                            st.phase = f"{loop_tag}7. {phase_text}"
+                            self._emit_state(st)
+                            self._emit_log(f"[{inst.name}] {loop_tag}{phase_text}")
+
+                        res = smart.run(
+                            inst,
+                            options.smart_macro,
+                            stop_check=self._stop_event.is_set,
+                            on_step=_on_smart,
+                        )
+                        st.note = res
+                        st.phase = f"{loop_tag}XONG (Trọn gói)" if not self._stop_event.is_set() else "Đã dừng Macro"
+                        self._emit_state(st)
+                        self._emit_log(f"[{inst.name}] {loop_tag}{res}")
+                        return "OK"
+
+                    assert options.mmor_path is not None
+                    player = MmorPlayer(self.mumu)
+                    mmor_name = options.mmor_path.stem
+
+                    def _on_mmor_step(idx: int, total: int, _step: MmorStep) -> None:
+                        st.phase = f"{loop_tag}7. Macro {mmor_name} ({idx}/{total})"
+                        self._emit_state(st)
+
+                    self._emit_log(
+                        f"[{inst.name}] {loop_tag}Bắt đầu chạy macro [{options.mmor_path.name}] (tốc độ {options.mmor_speed}x)..."
+                    )
+                    mmor_result = player.play(
+                        instance=inst,
+                        mmor_path=options.mmor_path,
+                        speed=options.mmor_speed,
+                        stop_check=self._stop_event.is_set,
+                        on_progress=_on_mmor_step,
+                    )
+                    st.note = mmor_result
+                    st.phase = f"{loop_tag}XONG (OTP + Macro)" if not self._stop_event.is_set() else "Đã dừng Macro"
+                    self._emit_state(st)
+                    self._emit_log(f"[{inst.name}] {loop_tag}{mmor_result}")
+                    return "OK"
+                else:
+                    st.note = f"OTP {final_status.otp} — {confirm_note}"
+        st.phase = f"{loop_tag}XONG (Có OTP)"
+        self._emit_state(st)
+        return "OK"

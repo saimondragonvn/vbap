@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.7.0] — 2026-12-23 21:58:30
+- **Release**: `v1.7.0 — Tong-hop-tron-goi-master-macro-vbap (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.6.0`)
+- **Summary**: Tong hop tron goi Master Macro VBAP khep kin 7 buoc + vong lap: Dien form, Mua so, OTP tuc thi, AVT, DN/Ha Noi, Dang bai tho anh #5, Tha 20 bap giahoai, Dang xuat -> Vao lang -> Tao tai khoan
+- **Diff Stat**: `5 files changed, 456 insertions(+), 204 deletions(-)`
+- **Key Files**:
+- ~ `README.md` (modified)
+- ~ `cli.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.6.0] — 2026-12-23 21:55:02
 - **Release**: `v1.6.0 — Them-buoc-tim-user-giahoai-trong-env (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.5.0`)

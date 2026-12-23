@@ -56,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--corn-amount", type=int, default=None, choices=(5, 10, 20, 50, 100), help="Số bắp muốn thả (mặc định: 20)")
     p.add_argument("--no-corn", action="store_true", help="Bỏ qua bước tìm user & thả bắp trong Smart Macro")
     p.add_argument("--corn-only", action="store_true", help="Chỉ tìm user & thả bắp bài viết mới nhất")
+    p.add_argument("--no-logout", action="store_true", help="Không tự đăng xuất -> Vào làng -> Tạo tài khoản ở cuối vòng")
+    p.add_argument("--logout-only", action="store_true", help="Chỉ Đăng xuất -> Vào làng -> Tạo tài khoản")
+    p.add_argument("--loops", type=int, default=1, help="Số vòng lặp tạo tài khoản liên tiếp trên mỗi máy (mặc định: 1)")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
     return p
 
@@ -116,6 +119,14 @@ def main() -> int:
                 print(f"[{inst.name}] {note}")
             return 0
 
+        if args.logout_only:
+            targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
+            smart = VBAPSmartMacro(mumu)
+            for inst in targets:
+                res = smart.logout_and_open_register(inst)
+                print(f"[{inst.name}] {res}")
+            return 0
+
         if args.corn_only:
             targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
             smart_cfg = SmartMacroConfig(
@@ -144,6 +155,7 @@ def main() -> int:
                 drop_corn=not args.no_corn,
                 target_user=args.target_user if args.target_user is not None else cfg.default_target_user,
                 corn_amount=args.corn_amount if args.corn_amount is not None else cfg.default_corn_amount,
+                logout_and_recreate=not args.no_logout,
             )
             smart = VBAPSmartMacro(mumu)
             for inst in targets:
@@ -194,10 +206,12 @@ def main() -> int:
                     drop_corn=not args.no_corn,
                     target_user=args.target_user if args.target_user is not None else cfg.default_target_user,
                     corn_amount=args.corn_amount if args.corn_amount is not None else cfg.default_corn_amount,
+                    logout_and_recreate=not args.no_logout,
                 ),
                 run_mmor_after_otp=mmor_path is not None and bool(args.mmor),
                 mmor_path=mmor_path,
                 mmor_speed=args.mmor_speed,
+                loops=max(1, args.loops),
             )
             runner = MultiMuMuMacroRunner(client, mumu, on_log=print)
             runner.start_batch(targets, options)

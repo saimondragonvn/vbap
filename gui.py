@@ -32,9 +32,9 @@ class VBAPHupSMSApp(tk.Tk):
     def __init__(self, cfg: AppConfig):
         super().__init__()
         self.cfg = cfg
-        self.title("VBAP Multi-MuMu Macro — HupSMS OTP → MuMuPlayer 12")
-        self.geometry("920x780")
-        self.minsize(840, 700)
+        self.title("VBAP Multi-MuMu Master Macro — HupSMS OTP → MuMuPlayer 12")
+        self.geometry("960x880")
+        self.minsize(860, 760)
 
         self.client: HupSMSClient | None = None
         self.mumu = MuMuController(cfg.adb_path, cfg.mumu_manager_path)
@@ -240,6 +240,25 @@ class VBAPHupSMSApp(tk.Tk):
         ).pack(side=tk.LEFT, padx=(4, 12))
 
         ttk.Button(corn_row, text="Thả bắp thử (0đ)", command=self._run_corn_only_batch).pack(side=tk.RIGHT)
+
+        logout_row = ttk.Frame(mmor_box)
+        logout_row.pack(fill=tk.X, pady=(0, 6))
+        self.smart_logout_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            logout_row,
+            text="Xong thì Đăng xuất → Vào làng → Tạo tài khoản",
+            variable=self.smart_logout_var,
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        ttk.Label(logout_row, text="Số vòng/máy:").pack(side=tk.LEFT)
+        self.loops_var = tk.StringVar(value="1")
+        ttk.Entry(logout_row, textvariable=self.loops_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Button(
+            logout_row,
+            text="Đăng xuất → Tạo TK (0đ)",
+            command=self._run_logout_only_batch,
+        ).pack(side=tk.RIGHT)
 
         mmor_row = ttk.Frame(mmor_box)
         mmor_row.pack(fill=tk.X)
@@ -517,7 +536,38 @@ class VBAPHupSMSApp(tk.Tk):
             drop_corn=self.smart_corn_var.get(),
             target_user=self.target_user_var.get().strip(),
             corn_amount=corn_amt,
+            logout_and_recreate=self.smart_logout_var.get(),
         )
+
+    def _run_logout_only_batch(self) -> None:
+        instances = self._get_checked_instances()
+        if not instances:
+            messagebox.showwarning("Chưa chọn máy ảo", "Hãy mở ít nhất 1 máy ảo MuMu và tích chọn ở mục 2.")
+            return
+        self._standalone_mmor_stop.clear()
+        self.log(f"=== ĐĂNG XUẤT → VÀO LÀNG → TẠO TÀI KHOẢN cho {', '.join(i.name for i in instances)} ===")
+        for inst in instances:
+            st = EmulatorJobState(instance=inst, phase="Đăng xuất → Tạo TK...")
+            self._on_job_state_update(st)
+
+            def _worker(target_inst: MuMuInstance = inst, target_st: EmulatorJobState = st) -> None:
+                try:
+                    smart = VBAPSmartMacro(self.mumu)
+                    res = smart.logout_and_open_register(
+                        target_inst,
+                        stop_check=self._standalone_mmor_stop.is_set,
+                    )
+                    target_st.phase = "Sẵn sàng Tạo TK"
+                    target_st.note = res
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] {res}")
+                except MuMuError as exc:
+                    target_st.phase = "LỖI Đăng xuất"
+                    target_st.note = str(exc)
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] LỖI Đăng xuất: {exc}")
+
+            threading.Thread(target=_worker, daemon=True).start()
 
     def _run_corn_only_batch(self) -> None:
         instances = self._get_checked_instances()
@@ -595,6 +645,11 @@ class VBAPHupSMSApp(tk.Tk):
         mmor_path = self._get_selected_mmor_path()
         post_mode = self.post_otp_mode_var.get()
         smart_cfg = self._build_smart_macro_config()
+        try:
+            loops = max(1, int(self.loops_var.get().strip()))
+        except ValueError:
+            loops = 1
+
         options = MacroOptions(
             service_id=svc.id,
             network=None if net_val == NETWORK_OPTIONS[0] else net_val,
@@ -614,10 +669,11 @@ class VBAPHupSMSApp(tk.Tk):
             run_mmor_after_otp=(post_mode == "mmor"),
             mmor_path=mmor_path,
             mmor_speed=self._get_mmor_speed(),
+            loops=loops,
         )
 
         self.log(
-            f"=== BẮT ĐẦU MACRO SONG SONG cho {len(instances)} máy: "
+            f"=== BẮT ĐẦU MACRO TRỌN GÓI ({loops} vòng/máy) cho {len(instances)} máy: "
             f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} | Sau OTP: {post_mode} ==="
         )
         self.runner.start_batch(instances, options)

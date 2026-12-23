@@ -47,6 +47,7 @@ class SmartMacroConfig:
     drop_corn: bool = True
     target_user: str = "giahoai"
     corn_amount: int = 20  # 5 | 10 | 20 | 50 | 100
+    logout_and_recreate: bool = True
 
 
 def load_default_post_text(path: Path = DEFAULT_POST_FILE) -> str:
@@ -811,6 +812,130 @@ class VBAPSmartMacro:
         time.sleep(1.0)
         return f"Đã thả {amount} bắp cho '{target}'"
 
+    def logout_and_open_register(
+        self,
+        inst: MuMuInstance,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> str:
+        """
+        End-of-cycle reset:
+        ProfileSettingScreen -> Đăng xuất -> confirm Đăng xuất ->
+        OnboardingScreen ('Vào làng') -> LoginScreen ('Đăng ký' / 'Tạo tài khoản') ->
+        lands cleanly on RegisterScreen ready for the next account.
+        """
+        serial = inst.serial
+
+        # 1. Navigate cleanly to ProfileSettingScreen (or notice if already logged out)
+        for _ in range(8):
+            if stop_check and stop_check():
+                return "Đã dừng trước khi đăng xuất"
+            act = _activity_name(self.mumu.get_current_focus(serial))
+            if act in ("OnboardingScreen", "LoginScreen", "RegisterScreen"):
+                break
+            if act == "ProfileSettingScreen":
+                break
+            if act == "ProfileScreen":
+                self.mumu.adb_tap(serial, 832, 560)  # '...' menu button
+                time.sleep(0.8)
+                continue
+            if act == "NewsfeedScreen":
+                self.mumu.adb_tap(serial, 825, 1538)  # Hồ sơ tab
+                time.sleep(0.9)
+                continue
+            # Back out of UserProfileScreen, SearchScreen, EditProfileScreen, etc.
+            self.mumu.adb_tap(serial, 68, 104)
+            time.sleep(0.75)
+
+        act = _activity_name(self.mumu.get_current_focus(serial))
+        if act == "ProfileSettingScreen":
+            # 2. Scroll to bottom and tap 'Đăng xuất'
+            logout_hit = None
+            for _ in range(3):
+                self.mumu.adb_swipe(serial, 450, 1380, 450, 220, 280)
+                time.sleep(0.5)
+                try:
+                    s_xml = self.mumu.dump_ui_xml(serial, timeout=6)
+                    logout_hit = _find_node_by_labels(
+                        s_xml,
+                        ("Đăng xuất",),
+                        exact=True,
+                        require_clickable=True,
+                        min_y=400,
+                    )
+                    if logout_hit:
+                        break
+                except Exception:
+                    pass
+            if not logout_hit:
+                raise MuMuError("Không tìm thấy nút 'Đăng xuất' trong Cài đặt.")
+            self.mumu.adb_tap(serial, logout_hit[0][0], logout_hit[0][1])
+            time.sleep(0.7)
+
+            # 3. Confirm 'Đăng xuất' in bottom sheet ('Bạn có chắc chắn muốn đăng xuất không?')
+            confirm_hit = self._wait_for_label(
+                serial,
+                ("Đăng xuất",),
+                timeout=6.0,
+                require_clickable=True,
+                min_y=900,
+                stop_check=stop_check,
+            )
+            if not confirm_hit:
+                raise MuMuError("Không thấy nút xác nhận 'Đăng xuất'.")
+            self.mumu.adb_tap(serial, confirm_hit[0][0], confirm_hit[0][1])
+            act = self._wait_for_activity(
+                serial,
+                ("OnboardingScreen", "LoginScreen"),
+                timeout=10.0,
+                stop_check=stop_check,
+            )
+
+        # 4. On OnboardingScreen -> tap 'Vào làng'
+        if act == "OnboardingScreen":
+            village_hit = self._wait_for_label(
+                serial,
+                ("Vào làng",),
+                timeout=6.0,
+                require_clickable=True,
+                stop_check=stop_check,
+            )
+            if village_hit:
+                self.mumu.adb_tap(serial, village_hit[0][0], village_hit[0][1])
+            else:
+                self.mumu.adb_tap(serial, 450, 1484)
+            act = self._wait_for_activity(
+                serial,
+                ("LoginScreen", "RegisterScreen"),
+                timeout=8.0,
+                stop_check=stop_check,
+            )
+
+        # 5. On LoginScreen -> tap 'Đăng ký' (or 'Tạo tài khoản')
+        if act == "LoginScreen":
+            reg_hit = self._wait_for_label(
+                serial,
+                ("Đăng ký", "Tạo tài khoản"),
+                timeout=6.0,
+                require_clickable=True,
+                min_y=900,
+                stop_check=stop_check,
+            )
+            if reg_hit:
+                self.mumu.adb_tap(serial, reg_hit[0][0], reg_hit[0][1])
+            else:
+                self.mumu.adb_tap(serial, 572, 1148)
+            act = self._wait_for_activity(
+                serial,
+                ("RegisterScreen",),
+                timeout=8.0,
+                stop_check=stop_check,
+            )
+
+        if act != "RegisterScreen":
+            raise MuMuError(f"Chưa về được màn hình Tạo tài khoản (đang ở: {act}).")
+        time.sleep(0.4)
+        return "Đã đăng xuất → Vào làng → Mở Tạo tài khoản"
+
     def run(
         self,
         inst: MuMuInstance,
@@ -818,13 +943,17 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
         on_step: Callable[[str], None] | None = None,
     ) -> str:
-        """Execute full VBAP Smart Macro: avatar -> company/location -> post -> drop corn on target user."""
+        """
+        Execute unified VBAP Smart Macro:
+        1) Change Avatar  2) Company & Location + Save  3) Post poem + photo #N
+        4) Search target user & drop N corn  5) Logout -> Vào làng -> Tạo tài khoản (RegisterScreen)
+        """
         self.mumu.connect(inst)
         results: list[str] = []
 
         if cfg.change_avatar:
             if on_step:
-                on_step("Smart Macro: Đang đổi ảnh đại diện...")
+                on_step("Smart Macro [1/5]: Đang đổi ảnh đại diện...")
             results.append(self.change_avatar(inst, cfg, stop_check=stop_check))
 
         if stop_check and stop_check():
@@ -832,7 +961,7 @@ class VBAPSmartMacro:
 
         if cfg.company.strip() or cfg.location.strip():
             if on_step:
-                on_step("Smart Macro: Chọn doanh nghiệp & địa điểm...")
+                on_step("Smart Macro [2/5]: Chọn doanh nghiệp & địa điểm...")
             results.append(self.update_company_and_location(inst, cfg, stop_check=stop_check))
 
         if stop_check and stop_check():
@@ -840,7 +969,7 @@ class VBAPSmartMacro:
 
         if cfg.create_post and cfg.post_text.strip():
             if on_step:
-                on_step(f"Smart Macro: Đăng bài + ảnh #{cfg.post_image_number}...")
+                on_step(f"Smart Macro [3/5]: Đăng bài + ảnh #{cfg.post_image_number}...")
             results.append(self.create_post(inst, cfg, stop_check=stop_check))
 
         if stop_check and stop_check():
@@ -848,7 +977,15 @@ class VBAPSmartMacro:
 
         if cfg.drop_corn and cfg.target_user.strip():
             if on_step:
-                on_step(f"Smart Macro: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
+                on_step(f"Smart Macro [4/5]: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
             results.append(self.drop_corn_on_user(inst, cfg, stop_check=stop_check))
+
+        if stop_check and stop_check():
+            return "Đã dừng Smart Macro"
+
+        if cfg.logout_and_recreate:
+            if on_step:
+                on_step("Smart Macro [5/5]: Đăng xuất → Vào làng → Tạo tài khoản...")
+            results.append(self.logout_and_open_register(inst, stop_check=stop_check))
 
         return " | ".join(results) if results else "Smart Macro hoàn tất"
