@@ -125,6 +125,28 @@ class VBAPHupSMSApp(tk.Tk):
             variable=self.strip_zero_var,
         ).pack(side=tk.LEFT)
 
+        # --- 2b. Auto-fill Register Form ---
+        form_box = ttk.LabelFrame(main, text="2b. Thông tin tự điền Form Đăng ký (chạy trước khi mua số)", padding=8)
+        form_box.pack(fill=tk.X, pady=(0, 8))
+
+        self.auto_fill_form_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(form_box, text="Tự điền form", variable=self.auto_fill_form_var).grid(row=0, column=0, sticky="w", padx=(0, 10))
+
+        ttk.Label(form_box, text="Họ tên:").grid(row=0, column=1, sticky="w")
+        self.fullname_var = tk.StringVar(value=self.cfg.default_fullname)
+        ttk.Entry(form_box, textvariable=self.fullname_var, width=16).grid(row=0, column=2, padx=(4, 12), sticky="w")
+
+        ttk.Label(form_box, text="Ngày sinh:").grid(row=0, column=3, sticky="w")
+        self.dob_var = tk.StringVar(value=self.cfg.default_dob)
+        ttk.Entry(form_box, textvariable=self.dob_var, width=12).grid(row=0, column=4, padx=(4, 12), sticky="w")
+
+        ttk.Label(form_box, text="Mật khẩu:").grid(row=0, column=5, sticky="w")
+        self.password_var = tk.StringVar(value=self.cfg.default_password)
+        ttk.Entry(form_box, textvariable=self.password_var, width=16).grid(row=0, column=6, padx=(4, 12), sticky="w")
+
+        ttk.Button(form_box, text="Điền Form thử (0đ)", command=self._fill_form_only_batch).grid(row=0, column=7, sticky="e")
+        form_box.columnconfigure(7, weight=1)
+
         # --- 3. Service Picker ---
         svc_box = ttk.LabelFrame(main, text="3. Chọn dịch vụ OTP trên HupSMS", padding=8)
         svc_box.pack(fill=tk.X, pady=(0, 8))
@@ -346,6 +368,10 @@ class VBAPHupSMSApp(tk.Tk):
             prefix=self.prefix_var.get().strip() or None,
             paste_mode=self.paste_mode_var.get(),
             strip_leading_zero=self.strip_zero_var.get(),
+            auto_fill_form=self.auto_fill_form_var.get(),
+            fullname=self.fullname_var.get().strip(),
+            dob=self.dob_var.get().strip(),
+            password=self.password_var.get().strip(),
             auto_click_register=self.auto_register_var.get(),
             wait_for_otp=True,
             auto_paste_otp=self.auto_paste_otp_var.get(),
@@ -357,6 +383,35 @@ class VBAPHupSMSApp(tk.Tk):
             f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} ==="
         )
         self.runner.start_batch(instances, options)
+
+    def _fill_form_only_batch(self) -> None:
+        instances = self._get_checked_instances()
+        if not instances:
+            messagebox.showwarning("Chưa chọn máy ảo", "Hãy mở ít nhất 1 máy ảo MuMu và tích chọn ở mục 2.")
+            return
+        fullname = self.fullname_var.get().strip()
+        dob = self.dob_var.get().strip()
+        password = self.password_var.get().strip()
+        self.log(f"=== ĐIỀN FORM THỬ (0đ) cho {', '.join(i.name for i in instances)} ===")
+
+        for inst in instances:
+            st = EmulatorJobState(instance=inst, phase="Đang điền form...")
+            self._on_job_state_update(st)
+
+            def _worker(target_inst: MuMuInstance = inst, target_st: EmulatorJobState = st) -> None:
+                try:
+                    note = self.mumu.fill_register_profile(target_inst, fullname, dob, password)
+                    target_st.phase = "Đã điền Form (0đ)"
+                    target_st.note = note
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] Điền form xong: {note}")
+                except MuMuError as exc:
+                    target_st.phase = "LỖI điền form"
+                    target_st.note = str(exc)
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] LỖI điền form: {exc}")
+
+            threading.Thread(target=_worker, daemon=True).start()
 
     def _stop_all_macro(self) -> None:
         if self.runner:

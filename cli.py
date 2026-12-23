@@ -25,6 +25,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("auto", "direct"), default="auto", help="auto: tự tìm register-phone; direct: dán vào ô đang focus")
     p.add_argument("--strip-zero", action="store_true", help="Bỏ số 0 đầu (dùng khi app có sẵn +84)")
     p.add_argument("--no-auto-register", action="store_true", help="Không tự bấm nút 'Đăng ký' sau khi dán SĐT")
+    p.add_argument("--no-fill-form", action="store_true", help="Không tự điền Họ tên / Ngày sinh / Mật khẩu trước khi mua số")
+    p.add_argument("--fill-only", action="store_true", help="Chỉ điền thử Form Đăng ký (0đ, không mua số)")
+    p.add_argument("--fullname", type=str, default=None, help="Họ tên điền vào form (mặc định lấy từ .env)")
+    p.add_argument("--dob", type=str, default=None, help="Ngày sinh DD/MM/YYYY (mặc định lấy từ .env)")
+    p.add_argument("--password", type=str, default=None, help="Mật khẩu điền vào form (mặc định lấy từ .env)")
     p.add_argument("--wait-otp", action="store_true", help="Chờ lấy mã OTP sau khi mua số")
     p.add_argument("--auto-paste-otp", action="store_true", help="Tự dán mã OTP vào MuMu khi nhận được")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
@@ -77,6 +82,16 @@ def main() -> int:
             print(f"Da huy don {args.cancel} | Hoan tien: {refund:,} VND")
             return 0
 
+        if args.fill_only:
+            targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
+            fn = args.fullname if args.fullname is not None else cfg.default_fullname
+            dob = args.dob if args.dob is not None else cfg.default_dob
+            pw = args.password if args.password is not None else cfg.default_password
+            for inst in targets:
+                note = mumu.fill_register_profile(inst, fn, dob, pw)
+                print(f"[{inst.name}] {note}")
+            return 0
+
         if args.buy or args.macro_all:
             if not args.service_id:
                 raise HupSMSError("Vui lòng truyền --service-id (xem bằng --services VBAP)", code="MISSING_SERVICE_ID")
@@ -87,6 +102,10 @@ def main() -> int:
                 prefix=args.prefix,
                 paste_mode=args.mode,
                 strip_leading_zero=args.strip_zero,
+                auto_fill_form=not args.no_fill_form,
+                fullname=args.fullname if args.fullname is not None else cfg.default_fullname,
+                dob=args.dob if args.dob is not None else cfg.default_dob,
+                password=args.password if args.password is not None else cfg.default_password,
                 auto_click_register=not args.no_auto_register,
                 wait_for_otp=args.wait_otp or args.macro_all,
                 auto_paste_otp=args.auto_paste_otp or args.macro_all,

@@ -2,6 +2,19 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.0] — 2026-12-23 20:29:18
+- **Release**: `v1.2.0 — Them-tu-dien-tron-bo-form-dang (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.1.0`)
+- **Summary**: Them tu dien tron bo form Dang ky VBAP (Ho ten, Ngay sinh wheel picker, Mat khau) truoc khi mua so
+- **Diff Stat**: `6 files changed, 310 insertions(+)`
+- **Key Files**:
+- ~ `.env.example` (modified)
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.1.0] — 2026-12-23 20:22:27
 - **Release**: `v1.1.0 — Nang-cap-multi-mumu-macro-song-song (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.0.0`)

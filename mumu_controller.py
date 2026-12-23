@@ -391,3 +391,210 @@ class MuMuController:
         x, y, label = found
         self._adb(["shell", "input", "tap", str(x), str(y)], serial=instance.serial)
         return f"Đã bấm nút [{label}] tại ({x}, {y})"
+
+    @staticmethod
+    def _parse_xml_root(xml_text: str) -> ET.Element | None:
+        xml_start = xml_text.find("<?xml")
+        if xml_start != -1:
+            xml_text = xml_text[xml_start:]
+        try:
+            return ET.fromstring(xml_text)
+        except ET.ParseError:
+            return None
+
+    @staticmethod
+    def _parse_rect(bounds: str) -> tuple[int, int, int, int] | None:
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds or "")
+        if not m:
+            return None
+        x1, y1, x2, y2 = map(int, m.groups())
+        if x2 <= x1 or y2 <= y1:
+            return None
+        return x1, y1, x2, y2
+
+    @staticmethod
+    def _escape_adb_text(text: str) -> str:
+        # Escape shell metacharacters for `adb shell input text`
+        escaped = text.replace("\\", "\\\\")
+        for ch in ('"', "'", " ", "&", "|", ";", "(", ")", "<", ">", "$", "`", "!", "*", "?"):
+            if ch == " ":
+                escaped = escaped.replace(" ", "%s")
+            else:
+                escaped = escaped.replace(ch, f"\\{ch}")
+        return escaped
+
+    def _find_node_by_resource_id(self, xml_text: str, resource_id: str) -> tuple[tuple[int, int, int, int], str] | None:
+        root = self._parse_xml_root(xml_text)
+        if root is None:
+            return None
+        target = resource_id.strip().lower()
+        for node in root.iter("node"):
+            rid = (node.attrib.get("resource-id") or "").strip().lower()
+            if rid == target:
+                rect = self._parse_rect(node.attrib.get("bounds", ""))
+                if rect:
+                    return rect, (node.attrib.get("text") or "").strip()
+        return None
+
+    def _fill_edit_by_resource_id(self, serial: str, xml_text: str, resource_id: str, value: str) -> bool:
+        found = self._find_node_by_resource_id(xml_text, resource_id)
+        if not found:
+            return False
+        (x1, y1, x2, y2), current_text = found
+        if current_text == value:
+            return True
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        self._adb(["shell", "input", "tap", str(cx), str(cy)], serial=serial)
+        time.sleep(0.2)
+        self.clear_focused_input(serial)
+        time.sleep(0.1)
+        self._adb(["shell", "input", "text", self._escape_adb_text(value)], serial=serial)
+        time.sleep(0.15)
+        return True
+
+    def _scroll_dob_column(self, serial: str, col_x: int, target_num: int, parser_fn, max_steps: int = 24) -> bool:
+        """Scroll a VBAP wheel picker column (center row y≈1355, step≈72px) until target_num is centered."""
+        center_y = 1355
+        for _ in range(max_steps):
+            xml_text = self.dump_ui_xml(serial)
+            root = self._parse_xml_root(xml_text)
+            if root is None:
+                return False
+
+            col_items: list[tuple[int, int, int]] = []  # (num_val, cy, dist_to_center)
+            for node in root.iter("node"):
+                txt = (node.attrib.get("text") or "").strip()
+                rect = self._parse_rect(node.attrib.get("bounds", ""))
+                if not txt or not rect:
+                    continue
+                x1, y1, x2, y2 = rect
+                cx = (x1 + x2) // 2
+                cy = (y1 + y2) // 2
+                if abs(cx - col_x) > 130 or cy < 1100:
+                    continue
+                val = parser_fn(txt)
+                if val is not None:
+                    col_items.append((val, cy, abs(cy - center_y)))
+
+            if not col_items:
+                return False
+
+            col_items.sort(key=lambda item: item[2])
+            current_val, cur_y, cur_dist = col_items[0]
+            if current_val == target_num and cur_dist <= 35:
+                return True
+
+            # If target is already visible in the wheel, nudge it straight to center_y
+            visible_target = next((it for it in col_items if it[0] == target_num), None)
+            if visible_target:
+                _, ty, _ = visible_target
+                dy = center_y - ty
+                start_y = max(1150, min(1550, ty))
+                end_y = max(1120, min(1580, start_y + dy))
+                self._adb(
+                    ["shell", "input", "swipe", str(col_x), str(start_y), str(col_x), str(end_y), "260"],
+                    serial=serial,
+                )
+                time.sleep(0.25)
+                continue
+
+            diff = target_num - current_val
+            if diff > 0:
+                # Need larger numbers -> swipe UP (finger moves from lower y to higher y)
+                if diff >= 15:
+                    self._adb(["shell", "input", "swipe", str(col_x), "1540", str(col_x), "1040", "140"], serial=serial)
+                elif diff >= 5:
+                    self._adb(["shell", "input", "swipe", str(col_x), "1520", str(col_x), "1160", "220"], serial=serial)
+                else:
+                    dist = min(320, diff * 72)
+                    self._adb(["shell", "input", "swipe", str(col_x), "1480", str(col_x), str(1480 - dist), "260"], serial=serial)
+            else:
+                # Need smaller numbers -> swipe DOWN
+                adiff = abs(diff)
+                if adiff >= 15:
+                    self._adb(["shell", "input", "swipe", str(col_x), "1080", str(col_x), "1560", "140"], serial=serial)
+                elif adiff >= 5:
+                    self._adb(["shell", "input", "swipe", str(col_x), "1160", str(col_x), "1520", "220"], serial=serial)
+                else:
+                    dist = min(320, adiff * 72)
+                    self._adb(["shell", "input", "swipe", str(col_x), "1220", str(col_x), str(1220 + dist), "260"], serial=serial)
+            time.sleep(0.3)
+        return False
+
+    def select_dob_wheel(self, serial: str, xml_text: str, dob_str: str) -> str:
+        """Select DD/MM/YYYY in VBAP's custom 'Chọn ngày sinh' wheel picker."""
+        m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", dob_str.strip())
+        if not m:
+            return f"Ngày sinh '{dob_str}' sai định dạng DD/MM/YYYY"
+        day, month, year = map(int, m.groups())
+
+        found = self._find_node_by_resource_id(xml_text, "register-dob")
+        if not found:
+            return "Không thấy ô register-dob"
+        (x1, y1, x2, y2), current_dob = found
+        if current_dob == f"{day:02d}/{month:02d}/{year:04d}":
+            return f"Ngày sinh đã đúng ({current_dob})"
+
+        # Tap calendar icon on the right side of register-dob
+        icon_x = min(860, x2 + 32)
+        icon_y = (y1 + y2) // 2
+        self._adb(["shell", "input", "tap", str(icon_x), str(icon_y)], serial=serial)
+        time.sleep(0.55)
+
+        def parse_day(t: str) -> int | None:
+            return int(t) if re.fullmatch(r"\d{2}", t) and 1 <= int(t) <= 31 else None
+
+        def parse_month(t: str) -> int | None:
+            mm = re.fullmatch(r"Tháng\s+(\d{1,2})", t, re.I)
+            return int(mm.group(1)) if mm else None
+
+        def parse_year(t: str) -> int | None:
+            return int(t) if re.fullmatch(r"(19|20)\d{2}", t) else None
+
+        self._scroll_dob_column(serial, col_x=122, target_num=day, parser_fn=parse_day)
+        self._scroll_dob_column(serial, col_x=435, target_num=month, parser_fn=parse_month)
+        self._scroll_dob_column(serial, col_x=763, target_num=year, parser_fn=parse_year)
+
+        # Tap 'Xong' to confirm DatePicker
+        picker_xml = self.dump_ui_xml(serial)
+        done_btn = self.find_button_by_text(picker_xml, ("Xong", "OK", "Xác nhận"), prefer_bottom=False, min_y=900)
+        if done_btn:
+            self._adb(["shell", "input", "tap", str(done_btn[0]), str(done_btn[1])], serial=serial)
+            time.sleep(0.3)
+            return f"Đã chọn ngày sinh {day:02d}/{month:02d}/{year:04d}"
+        return "Đã cuộn ngày sinh nhưng không thấy nút Xong"
+
+    def fill_register_profile(
+        self,
+        instance: MuMuInstance,
+        fullname: str,
+        dob: str,
+        password: str,
+    ) -> str:
+        """Auto-fill VBAP RegisterScreen fields: fullname, dob, password, confirm-password."""
+        self.connect(instance)
+        self.hide_keyboard_if_shown(instance.serial)
+        xml_text = self.dump_ui_xml(instance.serial)
+
+        done_parts: list[str] = []
+        if fullname:
+            if self._fill_edit_by_resource_id(instance.serial, xml_text, "register-fullname", fullname):
+                done_parts.append(f"Tên={fullname}")
+            self.hide_keyboard_if_shown(instance.serial)
+
+        if dob:
+            xml_text = self.dump_ui_xml(instance.serial)
+            dob_note = self.select_dob_wheel(instance.serial, xml_text, dob)
+            done_parts.append(dob_note)
+
+        if password:
+            xml_text = self.dump_ui_xml(instance.serial)
+            if self._fill_edit_by_resource_id(instance.serial, xml_text, "register-password", password):
+                done_parts.append("MK=OK")
+            self.hide_keyboard_if_shown(instance.serial)
+            xml_text = self.dump_ui_xml(instance.serial)
+            if self._fill_edit_by_resource_id(instance.serial, xml_text, "register-confirm-password", password):
+                done_parts.append("Xác nhận MK=OK")
+            self.hide_keyboard_if_shown(instance.serial)
+
+        return " | ".join(done_parts) if done_parts else "Không điền trường nào"

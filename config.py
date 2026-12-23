@@ -58,6 +58,9 @@ class AppConfig:
     adb_path: str
     mumu_manager_path: str
     default_instance: str
+    default_fullname: str = ""
+    default_dob: str = "13/02/2000"
+    default_password: str = ""
 
     @property
     def masked_api_key(self) -> str:
@@ -81,10 +84,16 @@ def load_config() -> AppConfig:
         DEFAULT_MUMU_MANAGER_CANDIDATES,
     )
     default_instance = os.getenv("MUMU_DEFAULT_INSTANCE", "vbap1").strip()
+    default_fullname = os.getenv("VBAP_DEFAULT_FULLNAME", "").strip()
+    default_dob = os.getenv("VBAP_DEFAULT_DOB", "13/02/2000").strip()
+    default_password = os.getenv("VBAP_DEFAULT_PASSWORD", "").strip()
     return AppConfig(
         api_key=api_key,
         base_url=base_url,
         adb_path=adb_path,
         mumu_manager_path=mumu_manager_path,
         default_instance=default_instance,
+        default_fullname=default_fullname,
+        default_dob=default_dob,
+        default_password=default_password,
     )

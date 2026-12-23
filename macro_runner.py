@@ -32,6 +32,10 @@ class MacroOptions:
     prefix: str | None = None
     paste_mode: str = "auto"  # "auto" | "direct"
     strip_leading_zero: bool = False
+    auto_fill_form: bool = True
+    fullname: str = ""
+    dob: str = ""
+    password: str = ""
     auto_click_register: bool = True
     wait_for_otp: bool = True
     auto_paste_otp: bool = True
@@ -125,6 +129,19 @@ class MultiMuMuMacroRunner:
     def _run_single_emulator(self, inst: MuMuInstance, options: MacroOptions) -> None:
         st = self.states[inst.name]
         try:
+            # 0. Auto-fill Register form fields (fullname, dob, password, confirm-password) BEFORE spending money
+            if options.auto_fill_form and (options.fullname or options.dob or options.password):
+                st.phase = "0. Điền form đăng ký..."
+                self._emit_state(st)
+                form_note = self.mumu.fill_register_profile(
+                    instance=inst,
+                    fullname=options.fullname,
+                    dob=options.dob,
+                    password=options.password,
+                )
+                st.note = form_note
+                self._emit_log(f"[{inst.name}] Điền form: {form_note}")
+
             # 1. Rent unique number
             st.phase = "1. Đang mua số..."
             self._emit_state(st)
