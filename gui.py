@@ -33,8 +33,9 @@ class VBAPHupSMSApp(tk.Tk):
         super().__init__()
         self.cfg = cfg
         self.title("VBAP Multi-MuMu Master Macro — HupSMS OTP → MuMuPlayer 12")
-        self.geometry("960x880")
-        self.minsize(860, 760)
+        # Fit comfortably inside user's usable work area (e.g. 1232x720) with zero clipping
+        self._fit_window_to_screen(pref_w=1140, pref_h=650)
+        self.minsize(920, 560)
 
         self.client: HupSMSClient | None = None
         self.mumu = MuMuController(cfg.adb_path, cfg.mumu_manager_path)
@@ -47,317 +48,313 @@ class VBAPHupSMSApp(tk.Tk):
         self.mmor_files = []
         self.job_states: dict[str, EmulatorJobState] = {}
         self._standalone_mmor_stop = threading.Event()
+        self._post_text_cache = load_default_post_text(DEFAULT_POST_FILE)
 
         self._build_ui()
         self._init_client_and_load()
+
+    def _fit_window_to_screen(self, pref_w: int = 1140, pref_h: int = 650) -> None:
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+
+            rect = wt.RECT()
+            ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0)
+            work_w = max(800, rect.right - rect.left)
+            work_h = max(560, rect.bottom - rect.top)
+            w = min(pref_w, work_w - 24)
+            h = min(pref_h, work_h - 40)
+            x = rect.left + (work_w - w) // 2
+            y = rect.top + max(4, (work_h - h) // 2 - 8)
+            self.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            self.geometry("1120x640")
 
     def _build_ui(self) -> None:
         style = ttk.Style(self)
         if "vista" in style.theme_names():
             style.theme_use("vista")
+        style.configure("TNotebook.Tab", padding=(10, 4), font=("Segoe UI", 9, "bold"))
+        style.configure("Treeview", rowheight=24)
 
-        main = ttk.Frame(self, padding=12)
+        main = ttk.Frame(self, padding=8)
         main.pack(fill=tk.BOTH, expand=True)
 
-        # --- 1. HupSMS Header ---
-        hdr = ttk.LabelFrame(main, text="1. Kết nối HupSMS API", padding=8)
-        hdr.pack(fill=tk.X, pady=(0, 8))
+        # === ROW 1: Compact Top Status & MuMu Selector Bar ===
+        top_bar = ttk.LabelFrame(main, text="Kết nối HupSMS & Máy ảo MuMu đang mở (mỗi máy nhận 1 số RIÊNG)", padding=(8, 4))
+        top_bar.pack(fill=tk.X, pady=(0, 6))
 
-        ttk.Label(hdr, text=f"API Key (.env): {self.cfg.masked_api_key}").grid(row=0, column=0, sticky="w")
+        ttk.Label(top_bar, text=f"Key: {self.cfg.masked_api_key}").pack(side=tk.LEFT, padx=(0, 12))
         self.lbl_balance = ttk.Label(
-            hdr,
-            text="Số dư: đang tải...",
-            font=("Segoe UI", 10, "bold"),
+            top_bar,
+            text="Số dư: ...",
+            font=("Segoe UI", 9, "bold"),
             foreground="#0b6e4f",
         )
-        self.lbl_balance.grid(row=0, column=1, padx=20, sticky="w")
-        ttk.Button(hdr, text="Làm mới dữ liệu", command=self._refresh_all).grid(row=0, column=2, sticky="e")
-        hdr.columnconfigure(1, weight=1)
+        self.lbl_balance.pack(side=tk.LEFT, padx=(0, 16))
 
-        # --- 2. Multi-MuMu Selector ---
-        mumu_box = ttk.LabelFrame(main, text="2. Chọn các máy ảo MuMu đang mở (mỗi máy sẽ nhận 1 số RIÊNG)", padding=8)
-        mumu_box.pack(fill=tk.X, pady=(0, 8))
+        ttk.Separator(top_bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=(0, 12), pady=2)
 
-        top_mumu_bar = ttk.Frame(mumu_box)
-        top_mumu_bar.pack(fill=tk.X)
-        self.mumu_checks_frame = ttk.Frame(top_mumu_bar)
+        self.mumu_checks_frame = ttk.Frame(top_bar)
         self.mumu_checks_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        ttk.Button(top_mumu_bar, text="Quét lại MuMu", command=self._load_mumu_async).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(top_mumu_bar, text="Chọn tất cả đang chạy", command=self._select_all_running_mumu).pack(side=tk.RIGHT)
+        ttk.Button(top_bar, text="Làm mới", command=self._refresh_all).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(top_bar, text="Chọn hết", command=self._select_all_running_mumu).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(top_bar, text="Quét MuMu", command=self._load_mumu_async).pack(side=tk.RIGHT)
 
-        # Macro Options Row 1
-        opt_row1 = ttk.Frame(mumu_box)
-        opt_row1.pack(fill=tk.X, pady=(8, 2))
-        self.auto_register_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            opt_row1,
-            text="Tự bấm nút 'Đăng ký' sau khi dán SĐT",
-            variable=self.auto_register_var,
-        ).pack(side=tk.LEFT, padx=(0, 16))
-
-        self.auto_paste_otp_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            opt_row1,
-            text="Tự dán mã OTP khi nhận được",
-            variable=self.auto_paste_otp_var,
-        ).pack(side=tk.LEFT, padx=(0, 16))
-
-        self.auto_confirm_otp_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            opt_row1,
-            text="Tự bấm 'Xác nhận' sau khi dán OTP",
-            variable=self.auto_confirm_otp_var,
-        ).pack(side=tk.LEFT)
-
-        # Macro Options Row 2
-        opt_row2 = ttk.Frame(mumu_box)
-        opt_row2.pack(fill=tk.X, pady=(2, 0))
-        self.paste_mode_var = tk.StringVar(value="auto")
-        ttk.Radiobutton(
-            opt_row2,
-            text="Tự tìm ô 'Nhập số điện thoại' (register-phone)",
-            variable=self.paste_mode_var,
-            value="auto",
-        ).pack(side=tk.LEFT, padx=(0, 16))
-        ttk.Radiobutton(
-            opt_row2,
-            text="Dán thẳng vào ô đang focus",
-            variable=self.paste_mode_var,
-            value="direct",
-        ).pack(side=tk.LEFT, padx=(0, 16))
-
-        self.strip_zero_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            opt_row2,
-            text="Bỏ số 0 đầu (chỉ dùng nếu app có +84)",
-            variable=self.strip_zero_var,
-        ).pack(side=tk.LEFT)
-
-        # --- 2b. Auto-fill Register Form ---
-        form_box = ttk.LabelFrame(main, text="2b. Thông tin tự điền Form Đăng ký (chạy trước khi mua số)", padding=8)
-        form_box.pack(fill=tk.X, pady=(0, 8))
-
-        self.auto_fill_form_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(form_box, text="Tự điền form", variable=self.auto_fill_form_var).grid(row=0, column=0, sticky="w", padx=(0, 10))
-
-        ttk.Label(form_box, text="Họ tên:").grid(row=0, column=1, sticky="w")
-        self.fullname_var = tk.StringVar(value=self.cfg.default_fullname)
-        ttk.Entry(form_box, textvariable=self.fullname_var, width=16).grid(row=0, column=2, padx=(4, 12), sticky="w")
-
-        ttk.Label(form_box, text="Năm sinh (<2006):").grid(row=0, column=3, sticky="w")
-        self.dob_var = tk.StringVar(value=self.cfg.default_dob)
-        ttk.Entry(form_box, textvariable=self.dob_var, width=12).grid(row=0, column=4, padx=(4, 12), sticky="w")
-
-        ttk.Label(form_box, text="Mật khẩu:").grid(row=0, column=5, sticky="w")
-        self.password_var = tk.StringVar(value=self.cfg.default_password)
-        ttk.Entry(form_box, textvariable=self.password_var, width=16).grid(row=0, column=6, padx=(4, 12), sticky="w")
-
-        ttk.Button(form_box, text="Điền Form thử (0đ)", command=self._fill_form_only_batch).grid(row=0, column=7, sticky="e")
-        form_box.columnconfigure(7, weight=1)
-
-        # --- 2c. Post-OTP Macro (Smart Macro UI-aware OR .mmor) ---
-        mmor_box = ttk.LabelFrame(main, text="2c. Tự chạy Macro sau khi xác nhận OTP thành công", padding=8)
-        mmor_box.pack(fill=tk.X, pady=(0, 8))
-
-        mode_row = ttk.Frame(mmor_box)
-        mode_row.pack(fill=tk.X, pady=(0, 6))
-        self.post_otp_mode_var = tk.StringVar(value="smart")
-        ttk.Radiobutton(
-            mode_row,
-            text="Smart Macro VBAP (Bắt đúng nút, không lệch)",
-            variable=self.post_otp_mode_var,
-            value="smart",
-        ).pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Radiobutton(
-            mode_row,
-            text="Macro quay tay (.mmor)",
-            variable=self.post_otp_mode_var,
-            value="mmor",
-        ).pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Radiobutton(
-            mode_row,
-            text="Không chạy",
-            variable=self.post_otp_mode_var,
-            value="none",
-        ).pack(side=tk.LEFT)
-
-        smart_row = ttk.Frame(mmor_box)
-        smart_row.pack(fill=tk.X, pady=(0, 6))
-        self.smart_avatar_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(smart_row, text="Đổi AVT", variable=self.smart_avatar_var).pack(side=tk.LEFT, padx=(0, 8))
-        self.smart_rand_avatar_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(smart_row, text="Random ảnh", variable=self.smart_rand_avatar_var).pack(side=tk.LEFT, padx=(0, 12))
-
-        ttk.Label(smart_row, text="Doanh nghiệp:").pack(side=tk.LEFT)
-        self.company_var = tk.StringVar(value=self.cfg.default_company)
-        ttk.Entry(smart_row, textvariable=self.company_var, width=20).pack(side=tk.LEFT, padx=(4, 10))
-
-        ttk.Label(smart_row, text="Địa danh:").pack(side=tk.LEFT)
-        self.location_var = tk.StringVar(value=self.cfg.default_location)
-        ttk.Entry(smart_row, textvariable=self.location_var, width=14).pack(side=tk.LEFT, padx=(4, 10))
-
-        ttk.Button(
-            smart_row,
-            text="Chạy Smart Macro ngay (0đ)",
-            command=self._run_smart_macro_only_batch,
-        ).pack(side=tk.RIGHT)
-
-        post_row = ttk.Frame(mmor_box)
-        post_row.pack(fill=tk.X, pady=(0, 6))
-        self.smart_post_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(post_row, text="Đăng bài sau khi sửa hồ sơ", variable=self.smart_post_var).pack(side=tk.LEFT, padx=(0, 12))
-
-        ttk.Label(post_row, text="Ảnh số:").pack(side=tk.LEFT)
-        self.post_image_var = tk.StringVar(value="5")
-        ttk.Entry(post_row, textvariable=self.post_image_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
-
-        ttk.Button(post_row, text="Xem / Sửa nội dung bài đăng", command=self._open_post_editor).pack(side=tk.LEFT)
-        self._post_text_cache = load_default_post_text(DEFAULT_POST_FILE)
-        self.lbl_post_preview = ttk.Label(
-            post_row,
-            text=f"({len(self._post_text_cache)} ký tự — default_post.txt)",
-            foreground="#475569",
-        )
-        self.lbl_post_preview.pack(side=tk.LEFT, padx=(8, 0))
-
-        corn_row = ttk.Frame(mmor_box)
-        corn_row.pack(fill=tk.X, pady=(0, 6))
-        self.smart_corn_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(corn_row, text="Thả bắp bài mới nhất của:", variable=self.smart_corn_var).pack(side=tk.LEFT, padx=(0, 6))
-
-        self.target_user_var = tk.StringVar(value=self.cfg.default_target_user)
-        ttk.Entry(corn_row, textvariable=self.target_user_var, width=18).pack(side=tk.LEFT, padx=(0, 12))
-
-        ttk.Label(corn_row, text="Số bắp:").pack(side=tk.LEFT)
-        self.corn_amount_var = tk.StringVar(value=str(self.cfg.default_corn_amount))
-        ttk.Combobox(
-            corn_row,
-            textvariable=self.corn_amount_var,
-            values=("5", "10", "20", "50", "100"),
-            state="readonly",
-            width=6,
-        ).pack(side=tk.LEFT, padx=(4, 12))
-
-        ttk.Button(corn_row, text="Thả bắp thử (0đ)", command=self._run_corn_only_batch).pack(side=tk.RIGHT)
-
-        logout_row = ttk.Frame(mmor_box)
-        logout_row.pack(fill=tk.X, pady=(0, 6))
-        self.smart_logout_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            logout_row,
-            text="Xong thì Đăng xuất → Vào làng → Tạo tài khoản",
-            variable=self.smart_logout_var,
-        ).pack(side=tk.LEFT, padx=(0, 14))
-
-        ttk.Label(logout_row, text="Số vòng/máy:").pack(side=tk.LEFT)
-        self.loops_var = tk.StringVar(value="1")
-        ttk.Entry(logout_row, textvariable=self.loops_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
-
-        ttk.Button(
-            logout_row,
-            text="Đăng xuất → Tạo TK (0đ)",
-            command=self._run_logout_only_batch,
-        ).pack(side=tk.RIGHT)
-
-        mmor_row = ttk.Frame(mmor_box)
-        mmor_row.pack(fill=tk.X)
-        self.run_mmor_after_otp_var = tk.BooleanVar(value=True)
-        ttk.Label(mmor_row, text="File .mmor:").pack(side=tk.LEFT)
-        self.mmor_var = tk.StringVar()
-        self.cmb_mmor = ttk.Combobox(mmor_row, textvariable=self.mmor_var, state="readonly", width=34)
-        self.cmb_mmor.pack(side=tk.LEFT, padx=(6, 12), fill=tk.X, expand=True)
-
-        ttk.Label(mmor_row, text="Tốc độ:").pack(side=tk.LEFT)
-        self.mmor_speed_var = tk.StringVar(value="1.0x")
-        ttk.Combobox(
-            mmor_row,
-            textvariable=self.mmor_speed_var,
-            values=("0.75x", "1.0x", "1.25x", "1.5x", "2.0x"),
-            state="readonly",
-            width=7,
-        ).pack(side=tk.LEFT, padx=(4, 12))
-
-        ttk.Button(mmor_row, text="Chạy .mmor ngay", command=self._run_mmor_only_batch).pack(side=tk.RIGHT)
-
-        # --- 3. Service Picker ---
-        svc_box = ttk.LabelFrame(main, text="3. Chọn dịch vụ OTP trên HupSMS", padding=8)
-        svc_box.pack(fill=tk.X, pady=(0, 8))
-
-        ttk.Label(svc_box, text="Lọc dịch vụ:").grid(row=0, column=0, sticky="w")
-        self.search_var = tk.StringVar(value="VBAP")
-        ent_search = ttk.Entry(svc_box, textvariable=self.search_var, width=20)
-        ent_search.grid(row=0, column=1, padx=8, sticky="w")
-        ent_search.bind("<KeyRelease>", lambda _e: self._apply_service_filter())
-
-        ttk.Label(svc_box, text="Nhà mạng:").grid(row=0, column=2, sticky="w", padx=(10, 4))
-        self.network_var = tk.StringVar(value=NETWORK_OPTIONS[0])
-        ttk.Combobox(svc_box, textvariable=self.network_var, values=NETWORK_OPTIONS, state="readonly", width=18).grid(row=0, column=3, sticky="w")
-
-        ttk.Label(svc_box, text="Đầu số:").grid(row=0, column=4, sticky="w", padx=(10, 4))
-        self.prefix_var = tk.StringVar()
-        ttk.Entry(svc_box, textvariable=self.prefix_var, width=16).grid(row=0, column=5, sticky="w")
-
-        ttk.Label(svc_box, text="Dịch vụ:").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.service_var = tk.StringVar()
-        self.cmb_service = ttk.Combobox(svc_box, textvariable=self.service_var, state="readonly")
-        self.cmb_service.grid(row=1, column=1, columnspan=5, padx=(8, 0), pady=(6, 0), sticky="ew")
-        svc_box.columnconfigure(5, weight=1)
-
-        # --- Main Action Buttons ---
-        act_frame = ttk.Frame(main)
-        act_frame.pack(fill=tk.X, pady=(2, 8))
+        # === ROW 2: Prominent Action Bar (ALWAYS visible!) ===
+        act_bar = ttk.Frame(main)
+        act_bar.pack(fill=tk.X, pady=(0, 6))
 
         self.btn_run_macro = tk.Button(
-            act_frame,
-            text="CHẠY MACRO TẤT CẢ MÁY ĐÃ CHỌN (MỖI MÁY 1 SỐ)",
+            act_bar,
+            text="▶  CHẠY MACRO TRỌN GÓI (TẤT CẢ MÁY ĐÃ CHỌN — MỖI MÁY 1 SỐ)",
             bg="#0b6e4f",
             fg="white",
+            activebackground="#095c42",
+            activeforeground="white",
             font=("Segoe UI", 10, "bold"),
             padx=16,
-            pady=8,
+            pady=6,
             relief=tk.FLAT,
             cursor="hand2",
             command=self._run_macro_batch,
         )
-        self.btn_run_macro.pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_run_macro.pack(side=tk.LEFT, padx=(0, 12))
 
-        ttk.Button(act_frame, text="Dừng chờ OTP tất cả", command=self._stop_all_macro).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(act_bar, text="Số vòng/máy:").pack(side=tk.LEFT)
+        self.loops_var = tk.StringVar(value="1")
+        ttk.Entry(act_bar, textvariable=self.loops_var, width=5, justify="center").pack(side=tk.LEFT, padx=(4, 12))
 
-        # --- 4. Live Multi-Emulator Table ---
-        tbl_box = ttk.LabelFrame(main, text="4. Trạng thái Macro từng máy ảo (bấm chọn dòng để thao tác riêng)", padding=8)
-        tbl_box.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        ttk.Button(act_bar, text="■ Dừng tất cả", command=self._stop_all_macro).pack(side=tk.LEFT, padx=(0, 12))
 
-        cols = ("mumu", "phase", "order_id", "phone", "otp", "note")
-        self.tree = ttk.Treeview(tbl_box, columns=cols, show="headings", height=6)
-        self.tree.heading("mumu", text="Máy ảo")
-        self.tree.heading("phase", text="Trạng thái")
-        self.tree.heading("order_id", text="Mã đơn")
-        self.tree.heading("phone", text="Số điện thoại")
-        self.tree.heading("otp", text="Mã OTP")
-        self.tree.heading("note", text="Ghi chú / Hành động")
+        # Quick status badge showing active post-OTP mode + service
+        self.lbl_quick_summary = ttk.Label(
+            act_bar,
+            text="Chế độ: Smart Macro 6 pha | Dịch vụ: đang tải...",
+            foreground="#334155",
+            font=("Segoe UI", 9),
+        )
+        self.lbl_quick_summary.pack(side=tk.RIGHT)
 
-        self.tree.column("mumu", width=90, anchor="center")
-        self.tree.column("phase", width=155, anchor="w")
-        self.tree.column("order_id", width=120, anchor="center")
-        self.tree.column("phone", width=115, anchor="center")
-        self.tree.column("otp", width=90, anchor="center")
-        self.tree.column("note", width=290, anchor="w")
-        self.tree.pack(fill=tk.BOTH, expand=True)
+        # === ROW 3: Clean 2-Column Middle Area (Notebook LEFT | Live Table RIGHT) ===
+        mid = ttk.PanedWindow(main, orient=tk.HORIZONTAL)
+        mid.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+
+        # --- LEFT: Tabbed Configuration Panel ---
+        nb = ttk.Notebook(mid)
+        mid.add(nb, weight=5)
+
+        # Tab 1: Smart Macro 6 pha (default active!)
+        tab_smart = ttk.Frame(nb, padding=8)
+        nb.add(tab_smart, text="Smart Macro (6 pha)")
+
+        mode_row = ttk.Frame(tab_smart)
+        mode_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(mode_row, text="Sau OTP:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(0, 8))
+        self.post_otp_mode_var = tk.StringVar(value="smart")
+        ttk.Radiobutton(mode_row, text="Smart Macro (6 pha)", variable=self.post_otp_mode_var, value="smart", command=self._update_quick_summary).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Radiobutton(mode_row, text="File .mmor", variable=self.post_otp_mode_var, value="mmor", command=self._update_quick_summary).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Radiobutton(mode_row, text="Tắt", variable=self.post_otp_mode_var, value="none", command=self._update_quick_summary).pack(side=tk.LEFT)
+
+        ttk.Separator(tab_smart, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 6))
+
+        grid_s = ttk.Frame(tab_smart)
+        grid_s.pack(fill=tk.X)
+
+        # Row 0: Naming + Skip
+        ttk.Label(grid_s, text="[1] Đặt tên & bỏ qua menu hồ sơ (tự động từ ô Họ tên)").grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+
+        # Row 1: Avatar
+        self.smart_avatar_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(grid_s, text="[2] Đổi ảnh đại diện (AVT)", variable=self.smart_avatar_var).grid(row=1, column=0, columnspan=2, sticky="w", pady=2)
+        self.smart_rand_avatar_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(grid_s, text="Random ảnh trong thư viện", variable=self.smart_rand_avatar_var).grid(row=1, column=2, columnspan=2, sticky="w", pady=2)
+
+        # Row 2: Company & Location
+        ttk.Label(grid_s, text="[3] Doanh nghiệp:").grid(row=2, column=0, sticky="w", pady=3)
+        self.company_var = tk.StringVar(value=self.cfg.default_company)
+        ttk.Entry(grid_s, textvariable=self.company_var, width=20).grid(row=2, column=1, sticky="ew", padx=(4, 10), pady=3)
+        ttk.Label(grid_s, text="Địa danh:").grid(row=2, column=2, sticky="w", pady=3)
+        self.location_var = tk.StringVar(value=self.cfg.default_location)
+        ttk.Entry(grid_s, textvariable=self.location_var, width=14).grid(row=2, column=3, sticky="ew", padx=(4, 0), pady=3)
+
+        # Row 3: Create Post
+        self.smart_post_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(grid_s, text="[4] Đăng bài thơ", variable=self.smart_post_var).grid(row=3, column=0, sticky="w", pady=3)
+        post_mid = ttk.Frame(grid_s)
+        post_mid.grid(row=3, column=1, columnspan=3, sticky="ew", pady=3)
+        ttk.Label(post_mid, text="Ảnh số:").pack(side=tk.LEFT)
+        self.post_image_var = tk.StringVar(value="5")
+        ttk.Entry(post_mid, textvariable=self.post_image_var, width=4, justify="center").pack(side=tk.LEFT, padx=(4, 8))
+        ttk.Button(post_mid, text="Xem / Sửa bài đăng", command=self._open_post_editor).pack(side=tk.LEFT)
+        self.lbl_post_preview = ttk.Label(post_mid, text=f"({len(self._post_text_cache)} ký tự)", foreground="#475569")
+        self.lbl_post_preview.pack(side=tk.LEFT, padx=(6, 0))
+
+        # Row 4: Corn Drop
+        self.smart_corn_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(grid_s, text="[5] Thả bắp user:", variable=self.smart_corn_var).grid(row=4, column=0, sticky="w", pady=3)
+        self.target_user_var = tk.StringVar(value=self.cfg.default_target_user)
+        ttk.Entry(grid_s, textvariable=self.target_user_var, width=16).grid(row=4, column=1, sticky="ew", padx=(4, 10), pady=3)
+        ttk.Label(grid_s, text="Số bắp:").grid(row=4, column=2, sticky="w", pady=3)
+        self.corn_amount_var = tk.StringVar(value=str(self.cfg.default_corn_amount))
+        ttk.Combobox(grid_s, textvariable=self.corn_amount_var, values=("5", "10", "20", "50", "100"), state="readonly", width=6).grid(row=4, column=3, sticky="w", padx=(4, 0), pady=3)
+
+        # Row 5: Logout -> Vào làng -> Tạo TK
+        self.smart_logout_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            grid_s,
+            text="[6] Đăng xuất → Vào làng → Tạo tài khoản (về RegisterScreen)",
+            variable=self.smart_logout_var,
+        ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(3, 6))
+
+        grid_s.columnconfigure(1, weight=1)
+        grid_s.columnconfigure(3, weight=1)
+
+        ttk.Label(
+            tab_smart,
+            text="※ Tự động bấm Bỏ qua (450,1352) & nút xám đóng 2 bảng Chúc mừng nhiệm vụ (450,1515)",
+            foreground="#0b6e4f",
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", pady=(0, 6))
+
+        # Quick 0đ test buttons neatly aligned in 1 single row
+        test_bar = ttk.Frame(tab_smart)
+        test_bar.pack(fill=tk.X, pady=(2, 0))
+        ttk.Button(test_bar, text="Điền Form (0đ)", command=self._fill_form_only_batch).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(test_bar, text="Smart Macro (0đ)", command=self._run_smart_macro_only_batch).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(test_bar, text="Thả bắp (0đ)", command=self._run_corn_only_batch).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(test_bar, text="Đăng xuất → Tạo TK", command=self._run_logout_only_batch).pack(side=tk.LEFT)
+
+        # Tab 2: OTP Service & Register Form
+        tab_otp = ttk.Frame(nb, padding=8)
+        nb.add(tab_otp, text="OTP & Form Đăng Ký")
+
+        form_grp = ttk.LabelFrame(tab_otp, text="Form Đăng ký (chạy trước khi mua số)", padding=6)
+        form_grp.pack(fill=tk.X, pady=(0, 6))
+        self.auto_fill_form_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(form_grp, text="Tự điền form", variable=self.auto_fill_form_var).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        ttk.Label(form_grp, text="Họ tên:").grid(row=1, column=0, sticky="w")
+        self.fullname_var = tk.StringVar(value=self.cfg.default_fullname)
+        ttk.Entry(form_grp, textvariable=self.fullname_var, width=16).grid(row=1, column=1, padx=(4, 10), sticky="ew")
+        ttk.Label(form_grp, text="Năm sinh (<2006):").grid(row=1, column=2, sticky="w")
+        self.dob_var = tk.StringVar(value=self.cfg.default_dob)
+        ttk.Entry(form_grp, textvariable=self.dob_var, width=12).grid(row=1, column=3, padx=(4, 0), sticky="ew")
+        ttk.Label(form_grp, text="Mật khẩu:").grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.password_var = tk.StringVar(value=self.cfg.default_password)
+        ttk.Entry(form_grp, textvariable=self.password_var, width=16).grid(row=2, column=1, padx=(4, 10), pady=(4, 0), sticky="ew")
+        ttk.Button(form_grp, text="Điền Form thử (0đ)", command=self._fill_form_only_batch).grid(row=2, column=2, columnspan=2, sticky="e", pady=(4, 0))
+        form_grp.columnconfigure(1, weight=1)
+        form_grp.columnconfigure(3, weight=1)
+
+        svc_grp = ttk.LabelFrame(tab_otp, text="Dịch vụ HupSMS OTP", padding=6)
+        svc_grp.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(svc_grp, text="Lọc DV:").grid(row=0, column=0, sticky="w")
+        self.search_var = tk.StringVar(value="VBAP")
+        ent_search = ttk.Entry(svc_grp, textvariable=self.search_var, width=12)
+        ent_search.grid(row=0, column=1, padx=(4, 8), sticky="w")
+        ent_search.bind("<KeyRelease>", lambda _e: self._apply_service_filter())
+        ttk.Label(svc_grp, text="Mạng:").grid(row=0, column=2, sticky="w")
+        self.network_var = tk.StringVar(value=NETWORK_OPTIONS[0])
+        ttk.Combobox(svc_grp, textvariable=self.network_var, values=NETWORK_OPTIONS, state="readonly", width=15).grid(row=0, column=3, padx=(4, 8), sticky="w")
+        ttk.Label(svc_grp, text="Đầu số:").grid(row=0, column=4, sticky="w")
+        self.prefix_var = tk.StringVar()
+        ttk.Entry(svc_grp, textvariable=self.prefix_var, width=9).grid(row=0, column=5, padx=(4, 0), sticky="ew")
+        ttk.Label(svc_grp, text="Dịch vụ:").grid(row=1, column=0, sticky="w", pady=(5, 0))
+        self.service_var = tk.StringVar()
+        self.cmb_service = ttk.Combobox(svc_grp, textvariable=self.service_var, state="readonly")
+        self.cmb_service.grid(row=1, column=1, columnspan=5, padx=(4, 0), pady=(5, 0), sticky="ew")
+        self.cmb_service.bind("<<ComboboxSelected>>", lambda _e: self._update_quick_summary())
+        svc_grp.columnconfigure(5, weight=1)
+
+        opt_grp = ttk.LabelFrame(tab_otp, text="Tùy chọn nhập SĐT & OTP", padding=6)
+        opt_grp.pack(fill=tk.X)
+        self.auto_register_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt_grp, text="Tự bấm 'Đăng ký'", variable=self.auto_register_var).grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self.auto_paste_otp_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt_grp, text="Tự dán OTP (~0.4s)", variable=self.auto_paste_otp_var).grid(row=0, column=1, sticky="w", padx=(0, 10))
+        self.auto_confirm_otp_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opt_grp, text="Tự bấm 'Xác nhận'", variable=self.auto_confirm_otp_var).grid(row=0, column=2, sticky="w")
+        self.paste_mode_var = tk.StringVar(value="auto")
+        ttk.Radiobutton(opt_grp, text="Auto (register-phone)", variable=self.paste_mode_var, value="auto").grid(row=1, column=0, sticky="w", pady=(3, 0))
+        ttk.Radiobutton(opt_grp, text="Direct (ô đang chọn)", variable=self.paste_mode_var, value="direct").grid(row=1, column=1, sticky="w", pady=(3, 0))
+        self.strip_zero_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opt_grp, text="Bỏ số 0 đầu (+84)", variable=self.strip_zero_var).grid(row=1, column=2, sticky="w", pady=(3, 0))
+
+        # Tab 3: Legacy .mmor Macro
+        tab_mmor = ttk.Frame(nb, padding=10)
+        nb.add(tab_mmor, text="Macro .mmor")
+        self.run_mmor_after_otp_var = tk.BooleanVar(value=True)
+        ttk.Label(tab_mmor, text="Chọn file quay tay MuMu Operation Recorder (.mmor):").pack(anchor="w", pady=(0, 6))
+        self.mmor_var = tk.StringVar()
+        self.cmb_mmor = ttk.Combobox(tab_mmor, textvariable=self.mmor_var, state="readonly")
+        self.cmb_mmor.pack(fill=tk.X, pady=(0, 8))
+        spd_row = ttk.Frame(tab_mmor)
+        spd_row.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(spd_row, text="Tốc độ phát:").pack(side=tk.LEFT)
+        self.mmor_speed_var = tk.StringVar(value="1.0x")
+        ttk.Combobox(spd_row, textvariable=self.mmor_speed_var, values=("0.75x", "1.0x", "1.25x", "1.5x", "2.0x"), state="readonly", width=8).pack(side=tk.LEFT, padx=(6, 12))
+        ttk.Button(spd_row, text="Chạy .mmor ngay", command=self._run_mmor_only_batch).pack(side=tk.LEFT)
+        ttk.Label(
+            tab_mmor,
+            text="Khuyên dùng tab 'Smart Macro (6 pha)' để bắt đúng nút & đóng bảng nhiệm vụ chính xác hơn .mmor.",
+            foreground="#64748b",
+            wraplength=460,
+        ).pack(anchor="w")
+
+        # --- RIGHT: Live Multi-Emulator Status Table ---
+        tbl_box = ttk.LabelFrame(mid, text="Trạng thái từng máy ảo (chọn dòng để thao tác riêng)", padding=6)
+        mid.add(tbl_box, weight=6)
+
+        cols = ("mumu", "phase", "phone", "otp", "note")
+        self.tree = ttk.Treeview(tbl_box, columns=cols, show="headings", height=8)
+        self.tree.heading("mumu", text="Máy")
+        self.tree.heading("phase", text="Bước hiện tại")
+        self.tree.heading("phone", text="SĐT")
+        self.tree.heading("otp", text="OTP")
+        self.tree.heading("note", text="Ghi chú")
+
+        self.tree.column("mumu", width=62, anchor="center")
+        self.tree.column("phase", width=165, anchor="w")
+        self.tree.column("phone", width=100, anchor="center")
+        self.tree.column("otp", width=70, anchor="center")
+        self.tree.column("note", width=190, anchor="w")
+
+        tree_scroll = ttk.Scrollbar(tbl_box, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        tree_frame = ttk.Frame(tbl_box)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        self.tree.pack(in_=tree_frame, side=tk.LEFT, fill=tk.BOTH, expand=True)
+        tree_scroll.pack(in_=tree_frame, side=tk.RIGHT, fill=tk.Y)
 
         row_actions = ttk.Frame(tbl_box)
         row_actions.pack(fill=tk.X, pady=(6, 0))
-        ttk.Button(row_actions, text="Focus cửa sổ máy chọn", command=self._focus_selected_row).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row_actions, text="Dán lại SĐT (máy chọn)", command=self._repaste_selected_row).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row_actions, text="Dán OTP (máy chọn)", command=self._paste_otp_selected_row).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row_actions, text="Hủy đơn / Hoàn tiền (máy chọn)", command=self._cancel_selected_row).pack(side=tk.RIGHT)
+        ttk.Button(row_actions, text="Focus", command=self._focus_selected_row).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(row_actions, text="Dán lại SĐT", command=self._repaste_selected_row).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(row_actions, text="Dán OTP", command=self._paste_otp_selected_row).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(row_actions, text="Hủy đơn / Hoàn tiền", command=self._cancel_selected_row).pack(side=tk.RIGHT)
 
-        # --- 5. Logs ---
-        log_box = ttk.LabelFrame(main, text="5. Nhật ký Macro", padding=6)
-        log_box.pack(fill=tk.BOTH, expand=True)
+        # === ROW 4: Always-Visible Compact Live Log ===
+        log_box = ttk.LabelFrame(main, text="Nhật ký Macro", padding=(6, 4))
+        log_box.pack(fill=tk.BOTH, expand=False)
 
-        self.txt_log = scrolledtext.ScrolledText(log_box, height=8, font=("Consolas", 9), state=tk.DISABLED)
+        self.txt_log = scrolledtext.ScrolledText(log_box, height=7, font=("Consolas", 9), state=tk.DISABLED)
         self.txt_log.pack(fill=tk.BOTH, expand=True)
+
+        self._update_quick_summary()
+
+    def _update_quick_summary(self) -> None:
+        if not hasattr(self, "lbl_quick_summary"):
+            return
+        mode_map = {
+            "smart": "Smart Macro 6 pha",
+            "mmor": "File .mmor",
+            "none": "Chỉ lấy OTP",
+        }
+        mode_txt = mode_map.get(self.post_otp_mode_var.get(), "Smart")
+        svc = self._get_selected_service() if hasattr(self, "cmb_service") else None
+        svc_txt = f"{svc.name} ({svc.price:,}đ)" if svc else "đang tải..."
+        self.lbl_quick_summary.configure(text=f"Sau OTP: {mode_txt}  |  DV: {svc_txt}")
 
     # --- Logging & Initialization ---
     def log(self, msg: str) -> None:
@@ -508,6 +505,7 @@ class VBAPHupSMSApp(tk.Tk):
             self.cmb_service.current(0)
         else:
             self.service_var.set("")
+        self._update_quick_summary()
 
     def _get_selected_service(self) -> OTPService | None:
         idx = self.cmb_service.current()
@@ -806,7 +804,7 @@ class VBAPHupSMSApp(tk.Tk):
 
         def _update_row() -> None:
             iid = st.instance.name
-            values = (st.instance.name, st.phase, st.order_id or "—", st.phone or "—", st.otp or "—", st.note)
+            values = (st.instance.name, st.phase, st.phone or "—", st.otp or "—", st.note)
             if self.tree.exists(iid):
                 self.tree.item(iid, values=values)
             else:

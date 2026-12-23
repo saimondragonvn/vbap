@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.8.1] — 2026-12-23 22:21:19
+- **Release**: `v1.8.1 — Thiet-ke-lai-giao-dien-gui-2 (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.8.0`)
+- **Summary**: Thiet ke lai giao dien GUI 2 cot + Tab gon gang (1140x650) vua khit man hinh 1280x720, het bi che nut
+- **Diff Stat**: `1 file changed, 251 insertions(+), 253 deletions(-)`
+- **Key Files**:
+- ~ `gui.py` (modified)
+
 ## [v1.8.0] — 2026-12-23 22:16:15
 - **Release**: `v1.8.0 — Nang-cap-smart-macro-6-pha-day (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.7.0`)
