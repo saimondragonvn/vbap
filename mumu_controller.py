@@ -144,6 +144,7 @@ class MuMuController:
         # Per-serial locks so two operations never race on the SAME VM (different VMs still run in parallel!)
         self._serial_locks_guard = threading.Lock()
         self._serial_locks: dict[str, threading.Lock] = {}
+        self._screen_sizes: dict[str, tuple[int, int]] = {}
 
     def _get_serial_lock(self, serial: str) -> threading.Lock:
         with self._serial_locks_guard:
@@ -248,16 +249,82 @@ class MuMuController:
                 return line.strip()
         return ""
 
-    def dump_ui_xml(self, serial: str, timeout: int = 12) -> str:
-        # Remove previous dump first so a failed dump ('could not get idle state') NEVER returns stale XML
-        dump_out = self._adb(
-            ["shell", "rm -f /sdcard/vbap_ui_dump.xml; uiautomator dump /sdcard/vbap_ui_dump.xml"],
-            serial=serial,
-            timeout=timeout,
-        )
-        if "dumped to" not in dump_out.lower() or "error:" in dump_out.lower():
-            raise MuMuError(f"Không dump được UI hiện tại: {dump_out.strip()}")
-        return self._adb(["shell", "cat", "/sdcard/vbap_ui_dump.xml"], serial=serial, timeout=10)
+    def get_screen_size(self, serial: str) -> tuple[int, int]:
+        """Return (width, height) cached per VM serial; falls back to (900, 1600)."""
+        cached = self._screen_sizes.get(serial)
+        if cached:
+            return cached
+        try:
+            out = self._adb(["shell", "wm", "size"], serial=serial, timeout=6)
+            m = re.search(r"(?:Override|Physical) size:\s*(\d+)x(\d+)", out)
+            if m:
+                size = (int(m.group(1)), int(m.group(2)))
+                self._screen_sizes[serial] = size
+                return size
+        except MuMuError:
+            pass
+        return (900, 1600)
+
+    def _cleanup_stuck_uiautomator(self, serial: str) -> None:
+        """Kill any zombie uiautomator left behind after a timeout/null-root bridge hang."""
+        try:
+            with self._get_serial_lock(serial):
+                _run_hidden(
+                    [self.adb_path, "-s", serial, "shell", "killall -9 uiautomator >/dev/null 2>&1; true"],
+                    timeout=5,
+                )
+        except Exception:
+            pass
+
+    def dump_ui_xml(
+        self,
+        serial: str,
+        timeout: int = 12,
+        retries: int = 3,
+        compressed: bool = True,
+    ) -> str:
+        """
+        Atomic, race-proof, self-healing UI XML dump:
+        - Uses a PID-scoped temp file in /data/local/tmp and reads+deletes it in ONE adb shell call.
+        - Uses --compressed by default (2.4x-5.6x smaller & faster; keeps all interactive/text/desc nodes).
+        - On timeout, 'Killed', 'null root node', or empty output: cleans up zombie uiautomator and retries.
+        - On final retry after a compressed failure, falls back to full uncompressed dump.
+        """
+        last_err = ""
+        for attempt in range(max(1, retries)):
+            use_compressed = compressed and not (attempt == retries - 1 and retries >= 2 and ("xml" in last_err.lower() or "rỗng" in last_err.lower()))
+            flag = "--compressed " if use_compressed else ""
+            shell_cmd = (
+                f"f=/data/local/tmp/vbap_ui_$$.xml; "
+                f"rm -f $f; "
+                f"uiautomator dump {flag}$f 2>&1; "
+                f"echo '___VBAP_XML___'; "
+                f"[ -f $f ] && cat $f; "
+                f"rm -f $f"
+            )
+            try:
+                out = self._adb(["shell", shell_cmd], serial=serial, timeout=timeout)
+            except MuMuError as exc:
+                last_err = str(exc)
+                if "timeout" in last_err.lower():
+                    self._cleanup_stuck_uiautomator(serial)
+                if attempt + 1 < retries:
+                    time.sleep(0.25 + attempt * 0.2)
+                continue
+
+            msg, sep, xml_body = out.partition("___VBAP_XML___")
+            xml_clean = xml_body.strip() if sep else ""
+            low_msg = msg.lower()
+            if "<?xml" in xml_clean and "error:" not in low_msg:
+                return xml_clean
+
+            last_err = msg.strip() or ("XML rỗng" if not xml_clean else "XML lỗi")
+            if any(h in low_msg for h in ("killed", "null root", "could not get idle", "bridge")):
+                self._cleanup_stuck_uiautomator(serial)
+            if attempt + 1 < retries:
+                time.sleep(0.25 + attempt * 0.2)
+
+        raise MuMuError(f"Không dump được UI hiện tại: {last_err}")
 
     @staticmethod
     def _parse_bounds(bounds: str) -> tuple[int, int] | None:
@@ -433,28 +500,34 @@ class MuMuController:
         branch_note = "Dán trực tiếp vào ô đang chọn (Direct)"
 
         if mode == "auto" and field_type == "otp":
-            # INSTANT OTP FAST-PATH (~0.4s):
-            # Do NOT call blocking `uiautomator dump` on VBAP's OTP screen (it hangs 10-15s
-            # waiting for idle state due to countdown/blinking cursor). Tap otp-input-container directly.
-            tap_cmd = "input tap 450 399; sleep 0.22; "
-            branch_note = "Dán OTP tức thì vào otp-input-container (450, 399)"
-        elif mode == "auto":
+            # Prefer exact resource-id 'otp-input-container' via quick 1-shot compressed dump.
+            # If countdown timer blocks uiautomator idle state, fall back immediately to verified container center.
             try:
-                xml_text = self.dump_ui_xml(instance.serial)
-                found = self.find_input_field(xml_text, field_type=field_type)
+                xml_text = self.dump_ui_xml(instance.serial, timeout=3, retries=1, compressed=True)
+                found = self.find_input_field(xml_text, field_type="otp")
                 if found:
                     x, y, label = found
                     tap_cmd = f"input tap {x} {y}; sleep 0.22; "
-                    # Skip slow clear if placeholder is still empty on register-phone
-                    if field_type == "phone":
-                        node_info = self._find_node_by_resource_id(xml_text, "register-phone")
-                        if node_info and node_info[1].lower().startswith("nhập số"):
-                            needs_clear = False
-                    branch_note = f"Tự động tìm thấy & bấm [{label}] tại ({x}, {y})"
+                    branch_note = f"Tìm đúng nút [{label}] tại ({x}, {y})"
                 else:
-                    branch_note = "Không thấy ô khớp tên → Fallback dán thẳng vào ô đang focus"
+                    raise MuMuError("no otp node")
             except MuMuError:
-                branch_note = "Không dump được UI → Fallback dán thẳng vào ô đang focus"
+                w, h = self.get_screen_size(instance.serial)
+                cx, cy = int(w * 0.5), int(h * 0.2494)
+                tap_cmd = f"input tap {cx} {cy}; sleep 0.22; "
+                branch_note = f"Dán OTP nhanh vào otp-input-container ({cx}, {cy})"
+        elif mode == "auto":
+            xml_text = self.dump_ui_xml(instance.serial, timeout=10, retries=3, compressed=True)
+            found = self.find_input_field(xml_text, field_type=field_type)
+            if not found:
+                raise MuMuError(f"Không tìm thấy ô nhập '{field_type}' (register-phone) trên màn hình hiện tại.")
+            x, y, label = found
+            tap_cmd = f"input tap {x} {y}; sleep 0.22; "
+            if field_type == "phone":
+                node_info = self._find_node_by_resource_id(xml_text, "register-phone")
+                if node_info and node_info[1].lower().startswith("nhập số"):
+                    needs_clear = False
+            branch_note = f"Tìm đúng ô [{label}] tại ({x}, {y})"
 
         clear_cmd = "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; " if needs_clear else ""
         # For OTP digits, use hardware numeric keyevents (KEYCODE_0=7 .. KEYCODE_9=16)
@@ -712,15 +785,41 @@ class MuMuController:
             return f"Đã chọn ngày sinh {day:02d}/{month:02d}/{year:04d}"
         return "Đã cuộn ngày sinh nhưng không thấy nút Xong"
 
-    def select_dob_fast_under_year(self, serial: str, xml_text: str, max_year: int = 2005) -> str:
+    def _detect_year_column_x(self, picker_xml: str, screen_w: int) -> int:
+        """Detect center X of the Year column inside 'Chọn ngày sinh' modal from live XML."""
+        root = self._parse_xml_root(picker_xml)
+        if root is not None:
+            xs: list[int] = []
+            for node in root.iter("node"):
+                txt = (node.attrib.get("text") or "").strip()
+                if not re.fullmatch(r"(19|20)\d{2}", txt):
+                    continue
+                rect = self._parse_rect(node.attrib.get("bounds", ""))
+                if not rect:
+                    continue
+                cx = (rect[0] + rect[2]) // 2
+                cy = (rect[1] + rect[3]) // 2
+                if cy >= 900 and cx >= screen_w * 0.6:
+                    xs.append(cx)
+            if xs:
+                xs.sort()
+                return xs[len(xs) // 2]
+        return int(screen_w * 0.848)
+
+    def select_dob_fast_under_year(self, serial: str, xml_text: str | None = None, max_year: int = 2005) -> str:
         """
-        Reliable DOB picker (~3-4s): keeps default Day/Month, performs 2 smooth controlled drags
-        on the Year column (2010 -> ~1996-2000, strictly < 2006), locates exact 'Xong' button
-        from live XML, taps it, and verifies register-dob updated cleanly.
+        Reliable selector-driven DOB picker (<2006):
+        - Re-reads live `register-dob` node (never trusts stale pre-fill XML).
+        - Detects exact Year wheel column X and exact 'Xong' button bounds from live XML.
+        - Verifies `register-dob` updated to a year <= max_year; raises MuMuError if verification fails.
         """
-        found = self._find_node_by_resource_id(xml_text, "register-dob")
+        live_xml = self.dump_ui_xml(serial) if not xml_text else xml_text
+        found = self._find_node_by_resource_id(live_xml, "register-dob")
         if not found:
-            return "Không thấy ô register-dob"
+            live_xml = self.dump_ui_xml(serial)
+            found = self._find_node_by_resource_id(live_xml, "register-dob")
+        if not found:
+            raise MuMuError("Không thấy ô 'register-dob' trên màn hình Đăng ký.")
         (x1, y1, x2, y2), current_dob = found
 
         m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", current_dob.strip())
@@ -728,52 +827,65 @@ class MuMuController:
         if cur_year is not None and 1950 <= cur_year <= max_year:
             return f"Ngày sinh OK ({current_dob})"
 
-        icon_x = min(860, x2 + 32)
-        icon_y = (y1 + y2) // 2
+        screen_w, screen_h = self.get_screen_size(serial)
+        # Tap right inside register-dob bounds (never outside box)
+        tap_x = max(x1 + 20, x2 - 20)
+        tap_y = (y1 + y2) // 2
+        y_start = int(screen_h * 0.725)
+        y_end = int(screen_h * 0.975)
 
-        for attempt in range(2):
-            # 1. Open DatePicker and wait cleanly for modal animation
-            # 2. Two smooth controlled drags (320ms each) on Year col x=763 -> ~10-14 years back (2010 -> ~1996-2000)
-            open_and_drag = (
-                f"input tap {icon_x} {icon_y}; "
-                "sleep 0.6; "
-                "input swipe 763 1160 763 1560 320; "
-                "sleep 0.35; "
-                "input swipe 763 1160 763 1560 320; "
-                "sleep 0.65"
+        last_seen = current_dob
+        for attempt in range(3):
+            # 1. Open DatePicker modal by tapping exact register-dob node
+            self._adb(["shell", f"input tap {tap_x} {tap_y}; sleep 0.65"], serial=serial)
+            picker_xml = self.dump_ui_xml(serial)
+            done_btn = self.find_button_by_text(
+                picker_xml,
+                ("Xong", "OK", "Xác nhận"),
+                prefer_bottom=False,
+                min_y=int(screen_h * 0.45),
             )
-            self._adb(["shell", open_and_drag], serial=serial)
-
-            # 3. Find exact 'Xong' button from live picker XML (works on any status/nav bar height)
-            xong_x, xong_y = 807, 984
-            try:
+            if not done_btn:
+                # Re-try tapping center of register-dob if calendar icon edge missed
+                cx_dob = (x1 + x2) // 2
+                self._adb(["shell", f"input tap {cx_dob} {tap_y}; sleep 0.65"], serial=serial)
                 picker_xml = self.dump_ui_xml(serial)
                 done_btn = self.find_button_by_text(
                     picker_xml,
                     ("Xong", "OK", "Xác nhận"),
                     prefer_bottom=False,
-                    min_y=800,
+                    min_y=int(screen_h * 0.45),
                 )
-                if done_btn:
-                    xong_x, xong_y = done_btn[0], done_btn[1]
-            except MuMuError:
-                pass
+            if not done_btn:
+                raise MuMuError("Không mở được bảng chọn ngày sinh ('Xong') từ ô register-dob.")
 
-            self._adb(["shell", f"input tap {xong_x} {xong_y}; sleep 0.5"], serial=serial)
+            year_x = self._detect_year_column_x(picker_xml, screen_w)
+            drag_count = 2 + (1 if attempt > 0 else 0)
+            drag_cmds = " ; ".join(
+                [f"input swipe {year_x} {y_start} {year_x} {y_end} 320; sleep 0.4"] * drag_count
+            )
+            self._adb(["shell", f"{drag_cmds}; sleep 0.55"], serial=serial)
 
-            # 4. Verify register-dob actually updated to DD/MM/YYYY with year <= max_year
-            try:
-                check_xml = self.dump_ui_xml(serial)
-                after = self._find_node_by_resource_id(check_xml, "register-dob")
-                if after:
-                    after_val = after[1].strip()
-                    m_after = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", after_val)
-                    if m_after and 1950 <= int(m_after.group(3)) <= max_year:
-                        return f"Ngày sinh OK ({after_val})"
-            except MuMuError:
-                if attempt == 0:
-                    continue
-        return "Ngày sinh (<2006)"
+            # Re-read live 'Xong' button right before tapping (in case modal height shifted)
+            picker_xml_after = self.dump_ui_xml(serial)
+            done_btn_after = self.find_button_by_text(
+                picker_xml_after,
+                ("Xong", "OK", "Xác nhận"),
+                prefer_bottom=False,
+                min_y=int(screen_h * 0.45),
+            ) or done_btn
+            self._adb(["shell", f"input tap {done_btn_after[0]} {done_btn_after[1]}; sleep 0.55"], serial=serial)
+
+            # Verify register-dob actually updated to DD/MM/YYYY with year <= max_year
+            check_xml = self.dump_ui_xml(serial)
+            after = self._find_node_by_resource_id(check_xml, "register-dob")
+            if after:
+                after_val = after[1].strip()
+                last_seen = after_val
+                m_after = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", after_val)
+                if m_after and 1950 <= int(m_after.group(3)) <= max_year:
+                    return f"Ngày sinh OK ({after_val})"
+        raise MuMuError(f"Không chỉnh được năm sinh <= {max_year} (đang hiển thị: {last_seen!r}).")
 
     def fill_register_profile(
         self,
@@ -788,6 +900,9 @@ class MuMuController:
         2) Hide keyboard once -> Fast Year-only DOB (<2006) -> Wait 0.45s for modal close.
         """
         self.connect(instance)
+        focus = self.get_current_focus(instance.serial)
+        if focus and "RegisterScreen" not in focus:
+            raise MuMuError(f"Máy ảo chưa ở màn hình Đăng ký (đang ở: {focus.split('/')[-1].rstrip('}')}).")
         xml_text = self.dump_ui_xml(instance.serial)
 
         done_parts: list[str] = []
@@ -831,9 +946,9 @@ class MuMuController:
             # Dismiss keyboard once before opening DatePicker
             self._adb(["shell", "input keyevent 111; sleep 0.25"], serial=instance.serial)
 
-        # 2. Fast DOB (<2006) AFTER text fields so modal close never swallows fullname tap
+        # 2. Fast DOB (<2006) AFTER text fields using FRESH live XML (never stale pre-fill bounds)
         if dob:
-            dob_note = self.select_dob_fast_under_year(instance.serial, xml_text, max_year=2005)
+            dob_note = self.select_dob_fast_under_year(instance.serial, xml_text=None, max_year=2005)
             done_parts.append(dob_note)
 
         return " | ".join(done_parts) if done_parts else "Không điền trường nào"
@@ -909,7 +1024,7 @@ class MuMuController:
                 if focus and "RegisterScreen" not in focus and "VerifyOtp" not in focus:
                     return True, f"Đã qua màn hình OTP ({focus.split('/')[-1].rstrip('}')})"
 
-                xml_text = self.dump_ui_xml(instance.serial, timeout=4)
+                xml_text = self.dump_ui_xml(instance.serial, timeout=4, retries=1, compressed=True)
                 still_on_otp = (
                     "otp-input-container" in xml_text
                     or "Nhập mã xác minh" in xml_text

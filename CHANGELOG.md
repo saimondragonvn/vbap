@@ -2,6 +2,16 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.10.0] — 2026-12-23 23:19:48
+- **Release**: `v1.10.0 — Sua-tan-goc-loi-khong-thao-tac (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.9.3`)
+- **Summary**: Sua tan goc loi khong thao tac duoc da may: dump_ui_xml atomic PID-scoped + --compressed + don zombie uiautomator, chuyen 6 pha Smart Macro sang chon dung nut XML (bo toa do mu/silent fallback), xac minh DOB <2006 va chan mua so ngoai RegisterScreen
+- **Diff Stat**: `3 files changed, 693 insertions(+), 263 deletions(-)`
+- **Key Files**:
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.9.3] — 2026-12-23 23:00:12
 - **Release**: `v1.9.3 — Tang-do-on-dinh-chay-nhieu-may (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.9.2`)

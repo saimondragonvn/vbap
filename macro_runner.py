@@ -148,6 +148,7 @@ class MultiMuMuMacroRunner:
         infinite = bool(options.infinite_loop)
         max_loops = max(1, int(options.loops))
         loop_idx = 0
+        consecutive_vm_errors = 0
         try:
             if start_delay > 0 and self._stop_event.wait(start_delay):
                 st.phase = "Đã dừng"
@@ -175,6 +176,7 @@ class MultiMuMuMacroRunner:
 
                 try:
                     finished_note = self._run_one_cycle(inst, st, options, loop_tag)
+                    consecutive_vm_errors = 0
                 except HupSMSError as api_exc:
                     # Stop looping immediately on fatal account/balance errors
                     if api_exc.code in ("INSUFFICIENT_BALANCE", "MISSING_API_KEY", "INVALID_API_KEY", "UNAUTHORIZED"):
@@ -190,13 +192,17 @@ class MultiMuMuMacroRunner:
                         break
                     continue
                 except MuMuError as vm_exc:
-                    # Transient ADB/UI glitch under multi-VM load -> log, reconnect, recover next loop
-                    st.phase = f"{loop_tag}LỖI VM (sẽ thử lại)" if (infinite or loop_idx < max_loops) else f"{loop_tag}LỖI VM"
-                    st.note = str(vm_exc)
+                    consecutive_vm_errors += 1
+                    err_txt = str(vm_exc)
+                    # Never keep looping blindly if VM is off RegisterScreen or failed 2 consecutive times
+                    fatal_vm = ("chưa ở màn hình đăng ký" in err_txt.lower()) or (consecutive_vm_errors >= 2)
+                    can_retry = (not fatal_vm) and (infinite or loop_idx < max_loops)
+                    st.phase = f"{loop_tag}LỖI VM (sẽ thử lại)" if can_retry else f"{loop_tag}LỖI VM"
+                    st.note = err_txt
                     st.is_error = True
                     self._emit_state(st)
-                    self._emit_log(f"[{inst.name}] {loop_tag}LỖI VM: {vm_exc}")
-                    if not infinite and loop_idx >= max_loops:
+                    self._emit_log(f"[{inst.name}] {loop_tag}LỖI VM: {err_txt}")
+                    if not can_retry:
                         break
                     if self._stop_event.wait(max(2.0, options.loop_delay_seconds)):
                         break
@@ -240,6 +246,13 @@ class MultiMuMuMacroRunner:
         options: MacroOptions,
         loop_tag: str,
     ) -> str:
+        # Pre-rent safety guard: NEVER spend money renting a HupSMS number if VM is not on RegisterScreen!
+        self.mumu.connect(inst)
+        cur_focus = self.mumu.get_current_focus(inst.serial)
+        if cur_focus and "RegisterScreen" not in cur_focus:
+            screen_short = cur_focus.split("/")[-1].rstrip("}")
+            raise MuMuError(f"Chưa ở màn hình Đăng ký (đang ở {screen_short}) — hủy mua số để tránh tốn tiền.")
+
         # 0. Auto-fill Register form fields (fullname, dob, password, confirm-password) BEFORE spending money
         if options.auto_fill_form and (options.fullname or options.dob or options.password):
             st.phase = f"{loop_tag}0. Điền form đăng ký..."

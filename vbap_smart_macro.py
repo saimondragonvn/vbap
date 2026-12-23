@@ -168,12 +168,17 @@ def _parse_label_y(bounds: str) -> int | None:
     return (y1 + y2) // 2
 
 
-def _find_edit_below_label(xml_text: str, label_prefix: str) -> tuple[tuple[int, int], str] | None:
-    """Locate the EditText directly under a TextView label (e.g., 'Doanh nghiệp/Tổ chức *')."""
+def _find_edit_below_label(
+    xml_text: str,
+    label_prefix: str,
+    placeholder_hint: str = "",
+) -> tuple[tuple[int, int], str] | None:
+    """Locate the EditText under a TextView label OR matching placeholder hint (e.g., 'Chọn địa danh')."""
     root = _parse_xml(xml_text)
     if root is None:
         return None
     prefix = label_prefix.strip().lower()
+    hint = placeholder_hint.strip().lower()
     label_y: int | None = None
     edits: list[tuple[tuple[int, int], str]] = []
 
@@ -189,13 +194,126 @@ def _find_edit_below_label(xml_text: str, label_prefix: str) -> tuple[tuple[int,
             if rect:
                 edits.append((_center(rect), txt))
 
+    if hint:
+        for e in edits:
+            if hint in e[1].lower():
+                return e
+
     if label_y is None:
         return None
-    candidates = [e for e in edits if 0 < (e[0][1] - label_y) <= 180]
+    candidates = [e for e in edits if 0 < (e[0][1] - label_y) <= 240]
     if not candidates:
         return None
     candidates.sort(key=lambda e: e[0][1] - label_y)
     return candidates[0]
+
+
+def _find_edit_box(xml_text: str, *, min_y: int = 0, max_y: int = 2000) -> tuple[int, int] | None:
+    """Find the largest enabled EditText inside [min_y, max_y] (used for composer content box)."""
+    root = _parse_xml(xml_text)
+    if root is None:
+        return None
+    candidates: list[tuple[int, tuple[int, int]]] = []
+    for node in root.iter("node"):
+        if "EditText" not in node.attrib.get("class", ""):
+            continue
+        if node.attrib.get("enabled", "true") != "true":
+            continue
+        rect = _parse_rect(node.attrib.get("bounds", ""))
+        if not rect:
+            continue
+        cx, cy = _center(rect)
+        if min_y <= cy <= max_y:
+            area = (rect[2] - rect[0]) * (rect[3] - rect[1])
+            candidates.append((area, (cx, cy)))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _find_clickable_in_rect(
+    xml_text: str,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    *,
+    desc_hints: tuple[str, ...] = (),
+    prefer: str = "first",  # "left" | "right" | "top" | "bottom" | "center" | "first"
+    target_x: int | None = None,
+) -> tuple[int, int] | None:
+    """Find an actual clickable UI button/ViewGroup inside region [x1, y1, x2, y2]."""
+    root = _parse_xml(xml_text)
+    if root is None:
+        return None
+    hints = tuple(h.strip().lower() for h in desc_hints if h.strip())
+    hinted: list[tuple[int, int]] = []
+    others: list[tuple[int, int]] = []
+    for node in root.iter("node"):
+        if node.attrib.get("clickable") != "true":
+            continue
+        if node.attrib.get("enabled", "true") != "true":
+            continue
+        rect = _parse_rect(node.attrib.get("bounds", ""))
+        if not rect:
+            continue
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        # Skip full-screen overlay containers
+        if w > 820 and h > 800:
+            continue
+        cx, cy = _center(rect)
+        if not (x1 <= cx <= x2 and y1 <= cy <= y2):
+            continue
+        low_d = (node.attrib.get("content-desc") or "").strip().lower()
+        low_t = (node.attrib.get("text") or "").strip().lower()
+        if hints and any(h in low_d or h in low_t for h in hints):
+            hinted.append((cx, cy))
+        else:
+            others.append((cx, cy))
+
+    pool = hinted or others
+    if not pool:
+        return None
+    if prefer == "left":
+        pool.sort(key=lambda p: p[0])
+    elif prefer == "right":
+        pool.sort(key=lambda p: p[0], reverse=True)
+    elif prefer == "top":
+        pool.sort(key=lambda p: p[1])
+    elif prefer == "bottom":
+        pool.sort(key=lambda p: p[1], reverse=True)
+    elif prefer == "center" and target_x is not None:
+        pool.sort(key=lambda p: abs(p[0] - target_x))
+    return pool[0]
+
+
+def _find_bottom_tab_point(xml_text: str, which: str, screen_w: int, screen_h: int) -> tuple[int, int] | None:
+    """Locate 'home' or 'profile' tab button from live XML (by label first, then bottom tab bar row)."""
+    labels = ("Trang chủ", "Home") if which == "home" else ("Hồ sơ", "Cá nhân", "Profile")
+    hit = _find_node_by_labels(xml_text, labels, exact=False, min_y=int(screen_h * 0.85))
+    if hit:
+        return hit[0]
+
+    root = _parse_xml(xml_text)
+    if root is None:
+        return None
+    tabs: list[tuple[int, int]] = []
+    min_y = int(screen_h * 0.88)
+    for node in root.iter("node"):
+        if node.attrib.get("clickable") != "true":
+            continue
+        rect = _parse_rect(node.attrib.get("bounds", ""))
+        if not rect:
+            continue
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        cx, cy = _center(rect)
+        if cy >= min_y and 50 <= w <= int(screen_w * 0.30) and 40 <= h <= 180:
+            tabs.append((cx, cy))
+    if len(tabs) >= 4:
+        tabs.sort(key=lambda p: p[0])
+        return tabs[0] if which == "home" else tabs[-1]
+    return None
 
 
 def _find_search_input(xml_text: str) -> tuple[int, int] | None:
@@ -291,15 +409,81 @@ class VBAPSmartMacro:
     def __init__(self, mumu: MuMuController):
         self.mumu = mumu
 
-    def _safe_dump(self, serial: str, retries: int = 4, timeout: int = 10) -> str:
-        last_err: Exception | None = None
-        for attempt in range(retries):
+    def _safe_dump(self, serial: str, retries: int = 3, timeout: int = 12, compressed: bool = True) -> str:
+        return self.mumu.dump_ui_xml(serial, timeout=timeout, retries=retries, compressed=compressed)
+
+    def _tap_back_button(self, serial: str, *, allow_keyevent: bool = True) -> None:
+        """Tap the actual top-left Back button node via XML (falls back to hardware BACK on sub-screens)."""
+        w, h = self.mumu.get_screen_size(serial)
+        try:
+            xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=2, compressed=True)
+            pt = _find_clickable_in_rect(
+                xml,
+                0,
+                0,
+                int(w * 0.22),
+                int(h * 0.14),
+                desc_hints=("Quay lại", "Back", "Navigate up", "Đóng", "Hủy"),
+                prefer="left",
+            )
+            if pt:
+                self.mumu.adb_tap(serial, pt[0], pt[1])
+                return
+        except Exception:
+            pass
+        if allow_keyevent:
+            self.mumu._adb(["shell", "input", "keyevent", "4"], serial=serial)
+        else:
+            raise MuMuError("Không tìm thấy nút Quay lại trên màn hình.")
+
+    def _tap_bottom_tab(self, serial: str, which: str) -> None:
+        """Tap 'home' or 'profile' tab using live XML (tries compressed then full XML before structural fallback)."""
+        w, h = self.mumu.get_screen_size(serial)
+        for compressed in (True, False):
             try:
-                return self.mumu.dump_ui_xml(serial, timeout=timeout)
-            except Exception as exc:
-                last_err = exc
-                time.sleep(0.4 + attempt * 0.25)
-        raise MuMuError(f"Không đọc được giao diện UI: {last_err}")
+                xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=1, compressed=compressed)
+                pt = _find_bottom_tab_point(xml, which, w, h)
+                if pt:
+                    self.mumu.adb_tap(serial, pt[0], pt[1])
+                    return
+            except Exception:
+                pass
+        # Last resort only when RN Newsfeed overlays omit the tab bar from AccessibilityNodeInfo
+        tx = int(w * (1 / 12)) if which == "home" else int(w * (11 / 12))
+        ty = int(h * 0.962)
+        self.mumu.adb_tap(serial, tx, ty)
+
+    def _tap_profile_menu_button(self, serial: str) -> None:
+        """Locate and tap the '...' settings menu icon on ProfileScreen via live XML."""
+        w, h = self.mumu.get_screen_size(serial)
+        for compressed in (True, False):
+            try:
+                xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=1, compressed=compressed)
+                hit = _find_node_by_labels(
+                    xml,
+                    ("Cài đặt", "Tùy chọn", "Menu", "Khác", "Thêm"),
+                    exact=False,
+                    require_clickable=True,
+                    min_y=int(h * 0.15),
+                    max_y=int(h * 0.50),
+                )
+                if hit:
+                    self.mumu.adb_tap(serial, hit[0][0], hit[0][1])
+                    return
+                pt = _find_clickable_in_rect(
+                    xml,
+                    int(w * 0.78),
+                    int(h * 0.25),
+                    w,
+                    int(h * 0.45),
+                    prefer="right",
+                )
+                if pt:
+                    self.mumu.adb_tap(serial, pt[0], pt[1])
+                    return
+            except Exception:
+                pass
+        raise MuMuError("Không tìm thấy nút menu cài đặt ('...') trên trang Hồ sơ.")
 
     def _dismiss_popups(self, serial: str) -> bool:
         # 1. Instant raw-RGBA detector for animated VBAP overlays (zero uiautomator hang!)
@@ -439,18 +623,15 @@ class VBAPSmartMacro:
 
         if act == "UpdateDisplayNameScreen":
             name = (cfg.display_name or "").strip() or "ngochuong"
-            input_pt = (450, 677)
-            next_pt = (450, 1488)
-            try:
-                xml = self.mumu.dump_ui_xml(serial, timeout=6)
-                node_info = self.mumu._find_node_by_resource_id(xml, "newDisplayName")
-                if node_info:
-                    input_pt = _center(node_info[0])
-                btn_next = _find_node_by_labels(xml, ("Tiếp tục",), exact=True, min_y=1200)
-                if btn_next:
-                    next_pt = btn_next[0]
-            except Exception:
-                pass
+            xml = self._safe_dump(serial, retries=3, timeout=8)
+            node_info = self.mumu._find_node_by_resource_id(xml, "newDisplayName")
+            if not node_info:
+                raise MuMuError("Không tìm thấy ô nhập tên ('newDisplayName') trên UpdateDisplayNameScreen.")
+            input_pt = _center(node_info[0])
+            btn_next = _find_node_by_labels(xml, ("Tiếp tục",), exact=True, min_y=900)
+            if not btn_next:
+                raise MuMuError("Không tìm thấy nút 'Tiếp tục' trên UpdateDisplayNameScreen.")
+            next_pt = btn_next[0]
 
             self.mumu.adb_tap(serial, input_pt[0], input_pt[1])
             time.sleep(0.25)
@@ -539,8 +720,7 @@ class VBAPSmartMacro:
             if act == "ProfileScreen":
                 return True
             if act in ("ProfileSettingScreen", "EditProfileScreen"):
-                # Back arrow at top-left
-                self.mumu.adb_tap(serial, 68, 104)
+                self._tap_back_button(serial)
                 time.sleep(0.45)
                 continue
             if act == "NewsfeedScreen":
@@ -548,8 +728,7 @@ class VBAPSmartMacro:
                 if self._check_and_tap_overlay(serial):
                     time.sleep(0.45)
                     continue
-                # Bottom bar 6th tab (Hồ sơ) — uiautomator often busy on Newsfeed due to video/animations
-                self.mumu.adb_tap(serial, 825, 1538)
+                self._tap_bottom_tab(serial, "profile")
                 time.sleep(0.75)
                 continue
             # Handle popups or unknown transitional screens
@@ -567,12 +746,16 @@ class VBAPSmartMacro:
         if not self._goto_profile_screen(inst, stop_check=stop_check):
             raise MuMuError("Không vào được trang Hồ sơ (ProfileScreen) để đổi ảnh đại diện.")
 
-        # 1. Tap 'Đổi ảnh đại diện'
-        btn_avt = self._wait_for_label(serial, ("Đổi ảnh đại diện",), timeout=8.0, stop_check=stop_check)
-        if btn_avt:
-            self.mumu.adb_tap(serial, btn_avt[0][0], btn_avt[0][1])
-        else:
-            self.mumu.adb_tap(serial, 220, 574)
+        # 1. Tap 'Đổi ảnh đại diện' by real XML selector (scroll top once if needed)
+        btn_avt = self._wait_for_label(serial, ("Đổi ảnh đại diện",), timeout=6.0, stop_check=stop_check)
+        if not btn_avt:
+            w, h = self.mumu.get_screen_size(serial)
+            self.mumu.adb_swipe(serial, w // 2, int(h * 0.30), w // 2, int(h * 0.80), 250)
+            time.sleep(0.4)
+            btn_avt = self._wait_for_label(serial, ("Đổi ảnh đại diện",), timeout=6.0, stop_check=stop_check)
+        if not btn_avt:
+            raise MuMuError("Không tìm thấy nút 'Đổi ảnh đại diện' trên trang Hồ sơ.")
+        self.mumu.adb_tap(serial, btn_avt[0][0], btn_avt[0][1])
         time.sleep(0.35)
 
         # 2. Tap 'Mở thư viện'
@@ -626,12 +809,37 @@ class VBAPSmartMacro:
             raise MuMuError("Nút 'Thêm' chưa sáng sau khi chọn ảnh.")
         self.mumu.adb_tap(serial, btn_add[0][0], btn_add[0][1])
 
-        # 5. Wait for crop/preview CameraScreen, then tap blue upload button (↑) at (450, 1495)
+        # 5. Wait for crop/preview CameraScreen, locate primary upload/confirm button via live XML
         cam_act = self._wait_for_activity(serial, ("CameraScreen",), timeout=8.0, stop_check=stop_check)
         if cam_act != "CameraScreen":
             raise MuMuError(f"Không mở được màn hình cắt ảnh đại diện (đang ở: {cam_act}).")
-        time.sleep(0.28)
-        self.mumu.adb_tap(serial, 450, 1495)
+        time.sleep(0.35)
+        w, h = self.mumu.get_screen_size(serial)
+        cam_xml = self._safe_dump(serial, retries=3, timeout=8)
+        upload_pt: tuple[int, int] | None = None
+        lbl_hit = _find_node_by_labels(
+            cam_xml,
+            ("Tải lên", "Xong", "Lưu", "Cập nhật", "Upload", "Done", "OK"),
+            exact=False,
+            require_clickable=True,
+            min_y=int(h * 0.72),
+        )
+        if lbl_hit:
+            upload_pt = lbl_hit[0]
+        else:
+            upload_pt = _find_clickable_in_rect(
+                cam_xml,
+                int(w * 0.25),
+                int(h * 0.78),
+                int(w * 0.75),
+                h,
+                desc_hints=("Tải lên", "Upload", "Lưu", "Xong", "Gửi"),
+                prefer="center",
+                target_x=w // 2,
+            )
+        if not upload_pt:
+            raise MuMuError("Không tìm thấy nút tải ảnh đại diện (↑) trên CameraScreen.")
+        self.mumu.adb_tap(serial, upload_pt[0], upload_pt[1])
 
         # 6. Wait for upload to finish and return to ProfileScreen
         back_act = self._wait_for_activity(serial, ("ProfileScreen",), timeout=12.0, stop_check=stop_check)
@@ -653,20 +861,18 @@ class VBAPSmartMacro:
             if act == "EditProfileScreen":
                 return True
             if act == "ProfileSettingScreen":
-                hit = self._wait_for_label(serial, ("Thông tin cá nhân",), timeout=6.0, stop_check=stop_check)
-                if hit:
-                    self.mumu.adb_tap(serial, hit[0][0], hit[0][1])
-                else:
-                    self.mumu.adb_tap(serial, 450, 690)
+                hit = self._wait_for_label(serial, ("Thông tin cá nhân",), timeout=7.0, stop_check=stop_check)
+                if not hit:
+                    raise MuMuError("Không tìm thấy nút 'Thông tin cá nhân' trong Cài đặt.")
+                self.mumu.adb_tap(serial, hit[0][0], hit[0][1])
                 time.sleep(0.8)
                 continue
             if act == "ProfileScreen":
-                # '...' menu icon at right side of Profile header (below cover photo)
-                self.mumu.adb_tap(serial, 832, 560)
+                self._tap_profile_menu_button(serial)
                 time.sleep(0.8)
                 continue
             if act == "NewsfeedScreen":
-                self.mumu.adb_tap(serial, 825, 1538)
+                self._tap_bottom_tab(serial, "profile")
                 time.sleep(0.9)
                 continue
             if not self._dismiss_popups(serial):
@@ -680,62 +886,84 @@ class VBAPSmartMacro:
         field_label: str,
         target_value: str,
         modal_title: str,
+        placeholder_hint: str = "",
         stop_check: Callable[[], bool] | None = None,
     ) -> str:
         serial = inst.serial
-        field = _find_edit_below_label(xml_screen, field_label)
-        if not field:
-            raise MuMuError(f"Không tìm thấy ô '{field_label}' trên màn hình Chỉnh sửa hồ sơ.")
-        (fx, fy), cur_val = field
-        if cur_val.strip().lower() == target_value.strip().lower():
-            return f"{field_label} đã đúng ({cur_val})"
+        for attempt in range(2):
+            cur_xml = xml_screen if attempt == 0 else self._safe_dump(serial)
+            field = _find_edit_below_label(cur_xml, field_label, placeholder_hint=placeholder_hint)
+            if not field:
+                raise MuMuError(f"Không tìm thấy ô '{field_label}' trên màn hình Chỉnh sửa hồ sơ.")
+            (fx, fy), cur_val = field
+            if cur_val.strip().lower() == target_value.strip().lower():
+                return f"{field_label} đã đúng ({cur_val})"
 
-        # Tap field to open picker modal
-        self.mumu.adb_tap(serial, fx, fy)
-        title_hit = self._wait_for_label(serial, (modal_title,), timeout=7.0, exact=False, stop_check=stop_check)
-        if not title_hit:
-            raise MuMuError(f"Không mở được danh sách '{modal_title}'.")
-        modal_xml = title_hit[2]
+            # Tap exact field node to open picker modal
+            self.mumu.adb_tap(serial, fx, fy)
+            title_hit = self._wait_for_label(serial, (modal_title,), timeout=7.0, exact=False, stop_check=stop_check)
+            if not title_hit:
+                if attempt == 0:
+                    time.sleep(0.4)
+                    continue
+                raise MuMuError(f"Không mở được danh sách '{modal_title}'.")
+            modal_xml = title_hit[2]
 
-        # Try direct visible match first (prefer row y >= 310 to skip modal title)
-        opt = _find_node_by_labels(
-            modal_xml,
-            (target_value,),
-            exact=True,
-            require_clickable=True,
-            min_y=300,
-        ) or _find_node_by_labels(
-            modal_xml,
-            (target_value,),
-            exact=True,
-            min_y=300,
-        )
+            # Try direct visible match first (prefer row y >= 300 to skip modal title)
+            opt = _find_node_by_labels(
+                modal_xml,
+                (target_value,),
+                exact=True,
+                require_clickable=True,
+                min_y=300,
+            ) or _find_node_by_labels(
+                modal_xml,
+                (target_value,),
+                exact=True,
+                min_y=300,
+            )
 
-        if not opt:
-            # Not visible in top items -> use search input with full Vietnamese Unicode
-            search_pt = _find_search_input(modal_xml)
-            if search_pt:
-                self.mumu.adb_tap(serial, search_pt[0], search_pt[1])
-                time.sleep(0.25)
-                self.mumu.input_unicode_text(inst, target_value)
-                time.sleep(0.8)
-                self.mumu.hide_keyboard_if_shown(serial)
-                opt_hit = self._wait_for_label(
-                    serial,
-                    (target_value,),
-                    timeout=5.0,
-                    exact=False,
-                    min_y=300,
-                    stop_check=stop_check,
-                )
-                if opt_hit:
-                    opt = (opt_hit[0], opt_hit[1], {})
+            if not opt:
+                # Not visible in top items -> use search input with full Vietnamese Unicode
+                search_pt = _find_search_input(modal_xml)
+                if search_pt:
+                    self.mumu.adb_tap(serial, search_pt[0], search_pt[1])
+                    time.sleep(0.25)
+                    self.mumu.input_unicode_text(inst, target_value)
+                    time.sleep(0.8)
+                    self.mumu.hide_keyboard_if_shown(serial)
+                    opt_hit = self._wait_for_label(
+                        serial,
+                        (target_value,),
+                        timeout=5.0,
+                        exact=False,
+                        min_y=300,
+                        stop_check=stop_check,
+                    )
+                    if opt_hit:
+                        opt = (opt_hit[0], opt_hit[1], {})
 
-        if not opt:
-            raise MuMuError(f"Không tìm thấy mục '{target_value}' trong '{modal_title}'.")
-        self.mumu.adb_tap(serial, opt[0][0], opt[0][1])
-        time.sleep(0.6)
-        return f"{field_label}={target_value}"
+            if not opt:
+                raise MuMuError(f"Không tìm thấy mục '{target_value}' trong '{modal_title}'.")
+            self.mumu.adb_tap(serial, opt[0][0], opt[0][1])
+
+            # Wait until modal actually closes AND verify the EditProfile field updated!
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if stop_check and stop_check():
+                    break
+                try:
+                    after_xml = self.mumu.dump_ui_xml(serial, timeout=5, retries=1)
+                    if modal_title.lower() not in after_xml.lower():
+                        after_field = _find_edit_below_label(after_xml, field_label, placeholder_hint=placeholder_hint)
+                        if after_field and after_field[1].strip().lower() == target_value.strip().lower():
+                            return f"{field_label}={target_value}"
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.3)
+
+        raise MuMuError(f"Đã chọn '{target_value}' nhưng ô '{field_label}' chưa cập nhật trên hồ sơ.")
 
     def update_company_and_location(
         self,
@@ -756,7 +984,7 @@ class VBAPSmartMacro:
 
         if cfg.company.strip():
             # Ensure Doanh nghiệp is visible; scroll a tiny bit if needed
-            if not _find_edit_below_label(ep_xml, "Doanh nghiệp"):
+            if not _find_edit_below_label(ep_xml, "Doanh nghiệp", placeholder_hint="Chọn doanh nghiệp"):
                 self.mumu.adb_swipe(serial, 450, 1250, 450, 500, 300)
                 time.sleep(0.5)
                 ep_xml = self._safe_dump(serial)
@@ -767,13 +995,14 @@ class VBAPSmartMacro:
                     field_label="Doanh nghiệp",
                     target_value=cfg.company.strip(),
                     modal_title="Chọn doanh nghiệp",
+                    placeholder_hint="Chọn doanh nghiệp",
                     stop_check=stop_check,
                 )
             )
             ep_xml = self._safe_dump(serial)
 
         if cfg.location.strip():
-            if not _find_edit_below_label(ep_xml, "Địa danh"):
+            if not _find_edit_below_label(ep_xml, "Địa danh", placeholder_hint="Chọn địa danh"):
                 self.mumu.adb_swipe(serial, 450, 1250, 450, 500, 300)
                 time.sleep(0.5)
                 ep_xml = self._safe_dump(serial)
@@ -784,6 +1013,7 @@ class VBAPSmartMacro:
                     field_label="Địa danh",
                     target_value=cfg.location.strip(),
                     modal_title="Chọn địa danh",
+                    placeholder_hint="Chọn địa danh",
                     stop_check=stop_check,
                 )
             )
@@ -825,11 +1055,11 @@ class VBAPSmartMacro:
             if act == "NewsfeedScreen":
                 return True
             if act in ("ProfileSettingScreen", "EditProfileScreen"):
-                self.mumu.adb_tap(serial, 68, 104)
+                self._tap_back_button(serial)
                 time.sleep(0.7)
                 continue
             if act == "ProfileScreen":
-                self.mumu.adb_tap(serial, 68, 1540)  # Trang chủ tab
+                self._tap_bottom_tab(serial, "home")
                 time.sleep(1.0)
                 continue
             if not self._dismiss_popups(serial):
@@ -860,73 +1090,103 @@ class VBAPSmartMacro:
         # Dismiss any stray overlay popup before tapping composer bar
         self.dismiss_overlay_popups(serial, max_wait=1.2, stop_check=stop_check)
 
-        # 1. Scroll gently to top so 'Đăng gì đó để kiếm thêm bắp nào' sits at (450, 980),
-        #    then tap and verify the 'Bài viết mới' bottom sheet actually opened!
+        # 1. Locate composer bar ('Đăng gì đó để kiếm thêm bắp nào') strictly via live XML
+        w, h = self.mumu.get_screen_size(serial)
+        composer_xml = ""
         composer_opened = False
-        for attempt in range(3):
-            if attempt > 0:
-                self.mumu.adb_swipe(serial, 450, 420, 450, 1380, 220)
-                time.sleep(0.6)
-            self.mumu.adb_tap(serial, 450, 980)
-            time.sleep(1.1)
+        for attempt in range(4):
+            bar_hit = self._wait_for_label(
+                serial,
+                ("Đăng gì đó để kiếm thêm bắp nào", "Đăng gì đó", "kiếm thêm bắp"),
+                exact=False,
+                timeout=3.0,
+                stop_check=stop_check,
+            )
+            if not bar_hit:
+                self.mumu.adb_swipe(serial, w // 2, int(h * 0.28), w // 2, int(h * 0.85), 240)
+                time.sleep(0.55)
+                continue
+            self.mumu.adb_tap(serial, bar_hit[0][0], bar_hit[0][1])
+            time.sleep(0.95)
             try:
-                c_xml = self.mumu.dump_ui_xml(serial, timeout=5)
-                if "Bài viết mới" in c_xml or "Nhập nội dung" in c_xml:
-                    composer_opened = True
-                    break
-                # Accidentally opened photo viewer / wrong screen -> press back safely
-                if "Bài viết mới" not in c_xml and "Khám phá" not in c_xml:
-                    self.mumu.adb_tap(serial, 68, 104)
-                    time.sleep(0.6)
-            except Exception:
-                # If composer opened and cursor blinks immediately, proceed cleanly
+                c_xml = self._safe_dump(serial, retries=2, timeout=7)
+            except MuMuError:
+                continue
+            if "Bài viết mới" in c_xml or "Nhập nội dung" in c_xml or _find_edit_box(c_xml, max_y=int(h * 0.7)):
+                composer_xml = c_xml
                 composer_opened = True
                 break
+            # Dismiss accidentally opened screen safely and retry
+            self._tap_back_button(serial, allow_keyevent=True)
+            time.sleep(0.5)
         if not composer_opened:
-            raise MuMuError("Không mở được khung 'Bài viết mới' trên trang chủ.")
+            raise MuMuError("Không mở được khung 'Bài viết mới' (không thấy nút đăng bài / ô nhập nội dung).")
 
-        # 2. Tap gallery photo icon at bottom toolbar [32,1416][98,1472] BEFORE keyboard opens
-        self.mumu.adb_tap(serial, 65, 1444)
-        time.sleep(0.75)
+        # 2. Tap gallery photo icon via live XML BEFORE keyboard opens (never triggers ESC/BACK)
+        gal_icon = _find_node_by_labels(
+            composer_xml,
+            ("Ảnh", "Hình ảnh", "Thư viện", "Chọn ảnh", "Photo", "Gallery", "Image"),
+            exact=False,
+            require_clickable=True,
+            min_y=int(h * 0.55),
+        )
+        if gal_icon:
+            gal_pt = gal_icon[0]
+        else:
+            gal_pt = _find_clickable_in_rect(
+                composer_xml,
+                0,
+                int(h * 0.65),
+                int(w * 0.22),
+                h,
+                prefer="left",
+            )
+        if not gal_pt:
+            raise MuMuError("Không tìm thấy nút chọn ảnh/thư viện trong khung 'Bài viết mới'.")
+        self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
+        time.sleep(0.65)
 
-        # 3. Pick gallery photo #N (1-based -> 0-based tile index)
+        # 3. Pick gallery photo #N strictly from live gallery XML tiles
         target_idx = max(0, int(cfg.post_image_number) - 1)
-        # Known 900x1600 fallback coords for 3-column grid (row = idx//3, col = idx%3)
-        fb_col = target_idx % 3
-        fb_row = target_idx // 3
-        pick_pt = (147 + fb_col * 300, 373 + fb_row * 303)
-        try:
-            gal_xml = self.mumu.dump_ui_xml(serial, timeout=6)
-            tiles = _find_gallery_tiles(gal_xml)
-            if tiles:
-                safe_idx = min(target_idx, len(tiles) - 1)
-                pick_pt = tiles[safe_idx]
-        except Exception:
-            pass
-
+        deadline = time.monotonic() + 8.0
+        tiles: list[tuple[int, int]] = []
+        while time.monotonic() < deadline and not tiles:
+            if stop_check and stop_check():
+                return "Đã dừng đăng bài"
+            try:
+                gal_xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=1)
+                tiles = _find_gallery_tiles(gal_xml)
+            except Exception:
+                pass
+            if not tiles:
+                time.sleep(0.25)
+        if not tiles:
+            raise MuMuError("Không tải được lưới ảnh trong thư viện khi đăng bài.")
+        safe_idx = min(target_idx, len(tiles) - 1)
+        pick_pt = tiles[safe_idx]
         self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
         time.sleep(0.3)
 
-        # 4. Tap 'Thêm' (dynamic with exact known fallback 802, 152)
-        add_pt = (802, 152)
-        try:
-            add_hit = self._wait_for_label(
-                serial,
-                ("Thêm",),
-                timeout=3.0,
-                require_clickable=True,
-                stop_check=stop_check,
-            )
-            if add_hit:
-                add_pt = add_hit[0]
-        except Exception:
-            pass
-        self.mumu.adb_tap(serial, add_pt[0], add_pt[1])
+        # 4. Wait until 'Thêm' button becomes clickable in live XML
+        add_hit = self._wait_for_label(
+            serial,
+            ("Thêm",),
+            timeout=6.0,
+            require_clickable=True,
+            stop_check=stop_check,
+        )
+        if not add_hit:
+            raise MuMuError("Không thấy nút 'Thêm' sáng lên sau khi chọn ảnh đăng bài.")
+        self.mumu.adb_tap(serial, add_hit[0][0], add_hit[0][1])
         time.sleep(0.65)
 
-        # 5. Tap content box ABOVE attached image preview and inject full Vietnamese text
+        # 5. Locate actual EditText content box in composer XML and inject Vietnamese text
         # (NEVER call hide_keyboard here — ESC/BACK dismisses the composer bottom sheet!)
-        self.mumu.adb_tap(serial, 450, 420)
+        after_add_xml = self._safe_dump(serial, retries=3, timeout=8)
+        edit_pt = _find_edit_box(after_add_xml, min_y=int(h * 0.10), max_y=int(h * 0.72))
+        if not edit_pt:
+            raise MuMuError("Không tìm thấy ô nhập nội dung trong khung 'Bài viết mới'.")
+        self.mumu.adb_tap(serial, edit_pt[0], edit_pt[1])
         time.sleep(0.22)
         self.mumu.input_unicode_text(inst, post_text)
         # Give app enough time to validate >=60 chars + hashtag + photo so 'Đăng' enables cleanly
@@ -935,16 +1195,27 @@ class VBAPSmartMacro:
         if stop_check and stop_check():
             return "Đã dừng trước khi bấm Đăng"
 
-        # 6. Tap 'Đăng' top-right (807, 152); retry once if composer stayed open
-        self.mumu.adb_tap(serial, 807, 152)
+        # 6. Locate exact 'Đăng' button from live XML (never blind coordinates)
+        post_hit = self._wait_for_label(
+            serial,
+            ("Đăng",),
+            timeout=6.0,
+            exact=True,
+            stop_check=stop_check,
+        )
+        if not post_hit:
+            raise MuMuError("Không tìm thấy nút 'Đăng' trong khung 'Bài viết mới'.")
+        self.mumu.adb_tap(serial, post_hit[0][0], post_hit[0][1])
         time.sleep(1.4)
-        # If task-complete popup didn't appear and composer still shows 'Bài viết mới', tap Đăng once more
+        # If task-complete popup didn't appear and composer still shows 'Bài viết mới', tap fresh 'Đăng' once more
         if not self._detect_overlay_popup(serial):
             try:
-                chk_xml = self.mumu.dump_ui_xml(serial, timeout=4)
+                chk_xml = self.mumu.dump_ui_xml(serial, timeout=4, retries=1)
                 if "Bài viết mới" in chk_xml:
-                    self.mumu.adb_tap(serial, 807, 152)
-                    time.sleep(1.4)
+                    retry_hit = _find_node_by_labels(chk_xml, ("Đăng",), exact=True, max_y=int(h * 0.22))
+                    if retry_hit:
+                        self.mumu.adb_tap(serial, retry_hit[0][0], retry_hit[0][1])
+                        time.sleep(1.4)
             except Exception:
                 pass
 
@@ -968,18 +1239,46 @@ class VBAPSmartMacro:
             if act == "SearchScreen":
                 return True
             if act in ("ProfileSettingScreen", "EditProfileScreen", "UserProfileScreen"):
-                self.mumu.adb_tap(serial, 68, 104)
+                self._tap_back_button(serial)
                 time.sleep(0.7)
                 continue
             if act == "ProfileScreen":
-                self.mumu.adb_tap(serial, 68, 1540)  # Trang chủ tab
+                self._tap_bottom_tab(serial, "home")
                 time.sleep(0.9)
                 continue
             if act == "NewsfeedScreen":
-                # Scroll up gently to guarantee top header (Search icon) is visible
-                self.mumu.adb_swipe(serial, 450, 420, 450, 1280, 220)
-                time.sleep(0.55)
-                self.mumu.adb_tap(serial, 763, 112)
+                w, h = self.mumu.get_screen_size(serial)
+                self.mumu.adb_swipe(serial, w // 2, int(h * 0.28), w // 2, int(h * 0.80), 220)
+                time.sleep(0.5)
+                search_pt: tuple[int, int] | None = None
+                for compressed in (True, False):
+                    try:
+                        n_xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=1, compressed=compressed)
+                        s_hit = _find_node_by_labels(
+                            n_xml,
+                            ("Tìm kiếm", "Tìm", "Search"),
+                            exact=False,
+                            require_clickable=True,
+                            max_y=int(h * 0.16),
+                        )
+                        if s_hit:
+                            search_pt = s_hit[0]
+                            break
+                        search_pt = _find_clickable_in_rect(
+                            n_xml,
+                            int(w * 0.65),
+                            int(h * 0.03),
+                            int(w * 0.90),
+                            int(h * 0.14),
+                            prefer="left",
+                        )
+                        if search_pt:
+                            break
+                    except Exception:
+                        pass
+                if not search_pt:
+                    raise MuMuError("Không tìm thấy nút Tìm kiếm trên thanh tiêu đề trang chủ.")
+                self.mumu.adb_tap(serial, search_pt[0], search_pt[1])
                 time.sleep(0.9)
                 continue
             if not self._dismiss_popups(serial):
@@ -1103,10 +1402,15 @@ class VBAPSmartMacro:
         if not self._goto_search_screen(inst, stop_check=stop_check):
             raise MuMuError("Không mở được màn hình Tìm kiếm (SearchScreen).")
 
-        # 1. Focus Search EditText 'Tìm kiếm' and type target user
+        # 1. Focus Search EditText 'Tìm kiếm' strictly via live XML
         search_xml = self._safe_dump(serial)
-        s_node = _find_node_by_labels(search_xml, ("Tìm kiếm",), exact=False, max_y=200)
-        sx, sy = s_node[0] if s_node else (512, 104)
+        s_pt = _find_search_input(search_xml)
+        if not s_pt:
+            s_node = _find_node_by_labels(search_xml, ("Tìm kiếm",), exact=False, max_y=240)
+            s_pt = s_node[0] if s_node else None
+        if not s_pt:
+            raise MuMuError("Không tìm thấy ô nhập 'Tìm kiếm' trên màn hình SearchScreen.")
+        sx, sy = s_pt
         self.mumu.adb_tap(serial, sx, sy)
         time.sleep(0.2)
         self.mumu.input_unicode_text(inst, target)
@@ -1231,15 +1535,15 @@ class VBAPSmartMacro:
             if act == "ProfileSettingScreen":
                 break
             if act == "ProfileScreen":
-                self.mumu.adb_tap(serial, 832, 560)  # '...' menu button
+                self._tap_profile_menu_button(serial)
                 time.sleep(0.5)
                 continue
             if act == "NewsfeedScreen":
-                self.mumu.adb_tap(serial, 825, 1538)  # Hồ sơ tab
+                self._tap_bottom_tab(serial, "profile")
                 time.sleep(0.55)
                 continue
             # Back out of UserProfileScreen, SearchScreen, EditProfileScreen, etc.
-            self.mumu.adb_tap(serial, 68, 104)
+            self._tap_back_button(serial)
             time.sleep(0.45)
 
         act = _activity_name(self.mumu.get_current_focus(serial))
@@ -1286,19 +1590,18 @@ class VBAPSmartMacro:
                 stop_check=stop_check,
             )
 
-        # 4. On OnboardingScreen -> tap 'Vào làng'
+        # 4. On OnboardingScreen -> require exact 'Vào làng' button from live XML
         if act == "OnboardingScreen":
             village_hit = self._wait_for_label(
                 serial,
                 ("Vào làng",),
-                timeout=6.0,
+                timeout=8.0,
                 require_clickable=True,
                 stop_check=stop_check,
-            )
-            if village_hit:
-                self.mumu.adb_tap(serial, village_hit[0][0], village_hit[0][1])
-            else:
-                self.mumu.adb_tap(serial, 450, 1484)
+            ) or self._wait_for_label(serial, ("Vào làng",), timeout=3.0, stop_check=stop_check)
+            if not village_hit:
+                raise MuMuError("Không tìm thấy nút 'Vào làng' trên màn hình Onboarding.")
+            self.mumu.adb_tap(serial, village_hit[0][0], village_hit[0][1])
             act = self._wait_for_activity(
                 serial,
                 ("LoginScreen", "RegisterScreen"),
@@ -1306,20 +1609,19 @@ class VBAPSmartMacro:
                 stop_check=stop_check,
             )
 
-        # 5. On LoginScreen -> tap 'Đăng ký' (or 'Tạo tài khoản')
+        # 5. On LoginScreen -> require exact 'Đăng ký' / 'Tạo tài khoản' button from live XML
         if act == "LoginScreen":
             reg_hit = self._wait_for_label(
                 serial,
                 ("Đăng ký", "Tạo tài khoản"),
-                timeout=6.0,
+                timeout=8.0,
                 require_clickable=True,
-                min_y=900,
+                min_y=800,
                 stop_check=stop_check,
-            )
-            if reg_hit:
-                self.mumu.adb_tap(serial, reg_hit[0][0], reg_hit[0][1])
-            else:
-                self.mumu.adb_tap(serial, 572, 1148)
+            ) or self._wait_for_label(serial, ("Đăng ký", "Tạo tài khoản"), timeout=3.0, min_y=800, stop_check=stop_check)
+            if not reg_hit:
+                raise MuMuError("Không tìm thấy nút 'Đăng ký' / 'Tạo tài khoản' trên màn hình Login.")
+            self.mumu.adb_tap(serial, reg_hit[0][0], reg_hit[0][1])
             act = self._wait_for_activity(
                 serial,
                 ("RegisterScreen",),
