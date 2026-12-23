@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.6] — 2026-12-23 20:57:40
+- **Release**: `v1.2.6 — Chon-nam-sinh-2006-chac-chan-2 (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.2.5`)
+- **Summary**: Chon nam sinh <2006 chac chan (2 nhip keo muot 320ms + bat chinh xac nut Xong + xac minh lai)
+- **Diff Stat**: `1 file changed, 44 insertions(+), 27 deletions(-)`
+- **Key Files**:
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.2.5] — 2026-12-23 20:55:13
 - **Release**: `v1.2.5 — Sua-loi-doc-nham-xml-cu-khi (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.2.4`)

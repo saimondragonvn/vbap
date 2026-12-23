@@ -664,11 +664,9 @@ class MuMuController:
 
     def select_dob_fast_under_year(self, serial: str, xml_text: str, max_year: int = 2005) -> str:
         """
-        Ultra-fast DOB picker (~1.2s): keeps default Day/Month and flings Year column
-        so birth year is strictly <= max_year (< 2006).
-        - If current year is already 1950..max_year: skip (0s).
-        - If current year > max_year (e.g. 2010/2026): swipe DOWN to decrease year.
-        - If empty (dd/mm/yyyy, picker starts at 1900): swipe UP gently to land ~1990-2003.
+        Reliable DOB picker (~3-4s): keeps default Day/Month, performs 2 smooth controlled drags
+        on the Year column (2010 -> ~1996-2000, strictly < 2006), locates exact 'Xong' button
+        from live XML, taps it, and verifies register-dob updated cleanly.
         """
         found = self._find_node_by_resource_id(xml_text, "register-dob")
         if not found:
@@ -682,31 +680,50 @@ class MuMuController:
 
         icon_x = min(860, x2 + 32)
         icon_y = (y1 + y2) // 2
-        # Controlled drag (320ms) instead of high-momentum fling so wheel settles cleanly
-        # and fires onMomentumScrollEnd BEFORE tapping 'Xong'.
-        for attempt in range(2):
-            swipe_dur = 260 if attempt == 0 else 180
-            batch = (
-                f"input tap {icon_x} {icon_y}; "
-                "sleep 0.5; "
-                f"input swipe 763 1160 763 1560 {swipe_dur}; "
-                "sleep 0.55; "
-                "input tap 807 984; "
-                "sleep 0.12; "
-                "input tap 807 1032; "
-                "sleep 0.45"
-            )
-            self._adb(["shell", batch], serial=serial)
 
-            # Verify register-dob actually updated to a complete DD/MM/YYYY with year <= max_year
-            check_xml = self.dump_ui_xml(serial)
-            after = self._find_node_by_resource_id(check_xml, "register-dob")
-            if after:
-                after_val = after[1].strip()
-                m_after = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", after_val)
-                if m_after and 1950 <= int(m_after.group(3)) <= max_year:
-                    return f"Ngày sinh OK ({after_val})"
-        return "Ngày sinh nhanh (<2006)"
+        for attempt in range(2):
+            # 1. Open DatePicker and wait cleanly for modal animation
+            # 2. Two smooth controlled drags (320ms each) on Year col x=763 -> ~10-14 years back (2010 -> ~1996-2000)
+            open_and_drag = (
+                f"input tap {icon_x} {icon_y}; "
+                "sleep 0.6; "
+                "input swipe 763 1160 763 1560 320; "
+                "sleep 0.35; "
+                "input swipe 763 1160 763 1560 320; "
+                "sleep 0.65"
+            )
+            self._adb(["shell", open_and_drag], serial=serial)
+
+            # 3. Find exact 'Xong' button from live picker XML (works on any status/nav bar height)
+            xong_x, xong_y = 807, 984
+            try:
+                picker_xml = self.dump_ui_xml(serial)
+                done_btn = self.find_button_by_text(
+                    picker_xml,
+                    ("Xong", "OK", "Xác nhận"),
+                    prefer_bottom=False,
+                    min_y=800,
+                )
+                if done_btn:
+                    xong_x, xong_y = done_btn[0], done_btn[1]
+            except MuMuError:
+                pass
+
+            self._adb(["shell", f"input tap {xong_x} {xong_y}; sleep 0.5"], serial=serial)
+
+            # 4. Verify register-dob actually updated to DD/MM/YYYY with year <= max_year
+            try:
+                check_xml = self.dump_ui_xml(serial)
+                after = self._find_node_by_resource_id(check_xml, "register-dob")
+                if after:
+                    after_val = after[1].strip()
+                    m_after = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", after_val)
+                    if m_after and 1950 <= int(m_after.group(3)) <= max_year:
+                        return f"Ngày sinh OK ({after_val})"
+            except MuMuError:
+                if attempt == 0:
+                    continue
+        return "Ngày sinh (<2006)"
 
     def fill_register_profile(
         self,
