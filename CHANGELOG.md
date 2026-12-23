@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.11.1] — 2026-12-23 23:29:49
+- **Release**: `v1.11.1 — Sua-dut-diem-loi-chon-ngay-sinh (2026-12-23)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.11.0`)
+- **Summary**: Sua dut diem loi chon ngay sinh RegisterScreen khi chay song song: bam dung icon lich ben phai register-dob tu XML ViewGroup, poll 'Xong' 0.15s (bo double-tap dong modal), ho tro modal da mo san va do dong vung vuot cot nam
+- **Diff Stat**: `1 file changed, 120 insertions(+), 57 deletions(-)`
+- **Key Files**:
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.11.0] — 2026-12-23 23:26:13
 - **Release**: `v1.11.0 — Tich-hop-engine-uiautomator2-thuong-tru-json (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.10.0`)

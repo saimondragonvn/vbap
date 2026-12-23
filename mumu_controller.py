@@ -943,64 +943,123 @@ class MuMuController:
     def select_dob_fast_under_year(self, serial: str, xml_text: str | None = None, max_year: int = 2005) -> str:
         """
         Reliable selector-driven DOB picker (<2006):
-        - Re-reads live `register-dob` node (never trusts stale pre-fill XML).
-        - Detects exact Year wheel column X and exact 'Xong' button bounds from live XML.
-        - Verifies `register-dob` updated to a year <= max_year; raises MuMuError if verification fails.
+        - Handles DatePicker ALREADY open cleanly (never crashes looking for hidden register-dob).
+        - Taps the exact calendar icon right between `register-dob` and its clickable outer ViewGroup.
+        - Polls every 0.15s for 'Xong' button (via fast u2 dump) instead of double-tapping a slow modal!
+        - Detects Year column X and drag Y-span directly from live picker XML bounds.
+        - Verifies `register-dob` updated to year <= max_year; raises MuMuError if not.
         """
-        live_xml = self.dump_ui_xml(serial) if not xml_text else xml_text
-        found = self._find_node_by_resource_id(live_xml, "register-dob")
-        if not found:
-            live_xml = self.dump_ui_xml(serial)
-            found = self._find_node_by_resource_id(live_xml, "register-dob")
-        if not found:
-            raise MuMuError("Không thấy ô 'register-dob' trên màn hình Đăng ký.")
-        (x1, y1, x2, y2), current_dob = found
-
-        m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", current_dob.strip())
-        cur_year = int(m.group(3)) if m else None
-        if cur_year is not None and 1950 <= cur_year <= max_year:
-            return f"Ngày sinh OK ({current_dob})"
-
         screen_w, screen_h = self.get_screen_size(serial)
-        # Tap right inside register-dob bounds (never outside box)
-        tap_x = max(x1 + 20, x2 - 20)
-        tap_y = (y1 + y2) // 2
-        y_start = int(screen_h * 0.725)
-        y_end = int(screen_h * 0.975)
 
-        last_seen = current_dob
-        for attempt in range(3):
-            # 1. Open DatePicker modal by tapping exact register-dob node
-            self._adb(["shell", f"input tap {tap_x} {tap_y}; sleep 0.65"], serial=serial)
-            picker_xml = self.dump_ui_xml(serial)
-            done_btn = self.find_button_by_text(
-                picker_xml,
-                ("Xong", "OK", "Xác nhận"),
-                prefer_bottom=False,
-                min_y=int(screen_h * 0.45),
-            )
-            if not done_btn:
-                # Re-try tapping center of register-dob if calendar icon edge missed
-                cx_dob = (x1 + x2) // 2
-                self._adb(["shell", f"input tap {cx_dob} {tap_y}; sleep 0.65"], serial=serial)
-                picker_xml = self.dump_ui_xml(serial)
-                done_btn = self.find_button_by_text(
-                    picker_xml,
+        def _wait_picker_done(wait_s: float = 3.0) -> tuple[str, tuple[int, int, str] | None]:
+            deadline = time.monotonic() + wait_s
+            last_xml = ""
+            while time.monotonic() < deadline:
+                last_xml = self.dump_ui_xml(serial)
+                btn = self.find_button_by_text(
+                    last_xml,
                     ("Xong", "OK", "Xác nhận"),
                     prefer_bottom=False,
                     min_y=int(screen_h * 0.45),
                 )
-            if not done_btn:
-                raise MuMuError("Không mở được bảng chọn ngày sinh ('Xong') từ ô register-dob.")
+                if btn:
+                    return last_xml, btn
+                time.sleep(0.15)
+            return last_xml, None
 
-            year_x = self._detect_year_column_x(picker_xml, screen_w)
-            drag_count = 2 + (1 if attempt > 0 else 0)
-            drag_cmds = " ; ".join(
-                [f"input swipe {year_x} {y_start} {year_x} {y_end} 320; sleep 0.4"] * drag_count
+        def _detect_year_drag_span(p_xml: str) -> tuple[int, int, int]:
+            """Return (year_x, y_start, y_end) derived directly from visible 19xx/20xx wheel items."""
+            year_x = self._detect_year_column_x(p_xml, screen_w)
+            root = self._parse_xml_root(p_xml)
+            ys: list[int] = []
+            if root is not None:
+                for node in root.iter("node"):
+                    txt = (node.attrib.get("text") or "").strip()
+                    if not re.fullmatch(r"(19|20)\d{2}", txt):
+                        continue
+                    rect = self._parse_rect(node.attrib.get("bounds", ""))
+                    if not rect:
+                        continue
+                    cx = (rect[0] + rect[2]) // 2
+                    cy = (rect[1] + rect[3]) // 2
+                    if cy >= int(screen_h * 0.55) and abs(cx - year_x) <= 100:
+                        ys.append(cy)
+            if len(ys) >= 2:
+                return year_x, min(ys) + 10, max(ys) - 10
+            return year_x, int(screen_h * 0.69), int(screen_h * 0.96)
+
+        last_seen = ""
+        for attempt in range(3):
+            live_xml = self.dump_ui_xml(serial) if (attempt > 0 or not xml_text) else xml_text
+            # Check if 'Chọn ngày sinh' modal is ALREADY open on screen
+            done_btn = self.find_button_by_text(
+                live_xml,
+                ("Xong", "OK", "Xác nhận"),
+                prefer_bottom=False,
+                min_y=int(screen_h * 0.45),
             )
-            self._adb(["shell", f"{drag_cmds}; sleep 0.55"], serial=serial)
+            picker_xml = live_xml if done_btn else ""
 
-            # Re-read live 'Xong' button right before tapping (in case modal height shifted)
+            if not done_btn:
+                found = self._find_node_by_resource_id(live_xml, "register-dob")
+                if not found:
+                    live_xml = self.dump_ui_xml(serial)
+                    done_btn = self.find_button_by_text(
+                        live_xml,
+                        ("Xong", "OK", "Xác nhận"),
+                        prefer_bottom=False,
+                        min_y=int(screen_h * 0.45),
+                    )
+                    if done_btn:
+                        picker_xml = live_xml
+                    else:
+                        found = self._find_node_by_resource_id(live_xml, "register-dob")
+                if not done_btn:
+                    if not found:
+                        raise MuMuError("Không thấy ô 'register-dob' trên màn hình Đăng ký.")
+                    (x1, y1, x2, y2), current_dob = found
+                    last_seen = current_dob
+                    m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", current_dob.strip())
+                    cur_year = int(m.group(3)) if m else None
+                    if cur_year is not None and 1950 <= cur_year <= max_year:
+                        return f"Ngày sinh OK ({current_dob})"
+
+                    # Find exact calendar icon right between register-dob x2 and outer clickable ViewGroup edge
+                    outer_x2 = min(screen_w - 20, x2 + 64)
+                    root = self._parse_xml_root(live_xml)
+                    if root is not None:
+                        for node in root.iter("node"):
+                            if node.attrib.get("clickable") != "true":
+                                continue
+                            if "EditText" in node.attrib.get("class", ""):
+                                continue
+                            rect = self._parse_rect(node.attrib.get("bounds", ""))
+                            if not rect:
+                                continue
+                            ox1, oy1, ox2, oy2 = rect
+                            if ox1 <= x1 + 4 and oy1 <= y1 + 4 and oy2 >= y2 - 4 and ox2 > x2 + 20 and (oy2 - oy1) <= 180:
+                                outer_x2 = ox2
+                                break
+                    tap_x = (x2 + outer_x2) // 2
+                    tap_y = (y1 + y2) // 2
+
+                    self.adb_tap(serial, tap_x, tap_y)
+                    picker_xml, done_btn = _wait_picker_done(wait_s=3.0)
+                    if not done_btn:
+                        # Single retry on slight offset left inside calendar icon region
+                        self.adb_tap(serial, min(screen_w - 20, x2 + 32), tap_y)
+                        picker_xml, done_btn = _wait_picker_done(wait_s=2.5)
+                    if not done_btn:
+                        raise MuMuError("Không mở được bảng chọn ngày sinh ('Xong') từ ô register-dob.")
+
+            year_x, y_start, y_end = _detect_year_drag_span(picker_xml)
+            drag_count = 2 + (1 if attempt > 0 else 0)
+            for _ in range(drag_count):
+                self.adb_swipe(serial, year_x, y_start, year_x, y_end, 340)
+                time.sleep(0.35)
+            time.sleep(0.45)
+
+            # Re-read live 'Xong' button right before tapping
             picker_xml_after = self.dump_ui_xml(serial)
             done_btn_after = self.find_button_by_text(
                 picker_xml_after,
@@ -1008,17 +1067,21 @@ class MuMuController:
                 prefer_bottom=False,
                 min_y=int(screen_h * 0.45),
             ) or done_btn
-            self._adb(["shell", f"input tap {done_btn_after[0]} {done_btn_after[1]}; sleep 0.55"], serial=serial)
+            self.adb_tap(serial, done_btn_after[0], done_btn_after[1])
 
-            # Verify register-dob actually updated to DD/MM/YYYY with year <= max_year
-            check_xml = self.dump_ui_xml(serial)
-            after = self._find_node_by_resource_id(check_xml, "register-dob")
-            if after:
-                after_val = after[1].strip()
-                last_seen = after_val
-                m_after = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", after_val)
-                if m_after and 1950 <= int(m_after.group(3)) <= max_year:
-                    return f"Ngày sinh OK ({after_val})"
+            # Poll until register-dob reflects selected year <= max_year
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                time.sleep(0.25)
+                check_xml = self.dump_ui_xml(serial)
+                after = self._find_node_by_resource_id(check_xml, "register-dob")
+                if after:
+                    after_val = after[1].strip()
+                    last_seen = after_val
+                    m_after = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", after_val)
+                    if m_after and 1950 <= int(m_after.group(3)) <= max_year:
+                        return f"Ngày sinh OK ({after_val})"
+                    break
         raise MuMuError(f"Không chỉnh được năm sinh <= {max_year} (đang hiển thị: {last_seen!r}).")
 
     def fill_register_profile(
