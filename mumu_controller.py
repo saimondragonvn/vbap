@@ -247,11 +247,12 @@ class MuMuController:
                     label_nodes.append((text, center))
 
         # Branch 2: Nearest EditText below a matching TextView label
+        max_label_dy = 520 if field_type == "otp" else 220
         for label_text, (_, ly) in label_nodes:
             best_node: tuple[int, int, int] | None = None
             for node in edit_nodes:
                 center = self._parse_bounds(node.attrib.get("bounds", ""))
-                if center and 0 < (center[1] - ly) < 220:
+                if center and 0 < (center[1] - ly) < max_label_dy:
                     dist = center[1] - ly
                     if best_node is None or dist < best_node[2]:
                         best_node = (center[0], center[1], dist)
@@ -265,7 +266,56 @@ class MuMuController:
                 if center:
                     return center[0], center[1], "Ô EditText đang focus"
 
+        # Branch 4 (OTP screens): First visible enabled EditText (sorted top-left)
+        if field_type == "otp" and edit_nodes:
+            positioned: list[tuple[int, int]] = []
+            for node in edit_nodes:
+                center = self._parse_bounds(node.attrib.get("bounds", ""))
+                if center:
+                    positioned.append(center)
+            if positioned:
+                positioned.sort(key=lambda pt: (pt[1] // 40, pt[0]))
+                return positioned[0][0], positioned[0][1], "Ô OTP đầu tiên trên màn hình"
+
         return None
+
+    def find_otp_boxes(self, xml_text: str, otp_len: int) -> list[tuple[int, int]]:
+        """
+        Detect multi-box OTP layout (e.g., 4 or 6 EditText boxes on the same horizontal row).
+        Returns left-to-right centers [(x0, y0), ...] if a matching row of >= 4 boxes is found.
+        """
+        root = self._parse_xml_root(xml_text)
+        if root is None or otp_len < 4:
+            return []
+
+        boxes: list[tuple[int, int]] = []
+        for node in root.iter("node"):
+            cls = node.attrib.get("class", "")
+            enabled = node.attrib.get("enabled", "true") == "true"
+            if "EditText" in cls and enabled:
+                center = self._parse_bounds(node.attrib.get("bounds", ""))
+                if center:
+                    boxes.append(center)
+
+        if len(boxes) < 4:
+            return []
+
+        # Group EditTexts by horizontal row (within 30px of y)
+        rows: list[list[tuple[int, int]]] = []
+        for bx, by in sorted(boxes, key=lambda p: (p[1], p[0])):
+            placed = False
+            for row in rows:
+                if abs(row[0][1] - by) <= 30:
+                    row.append((bx, by))
+                    placed = True
+                    break
+            if not placed:
+                rows.append([(bx, by)])
+
+        for row in rows:
+            if len(row) == otp_len:
+                return sorted(row, key=lambda p: p[0])
+        return []
 
     def clear_focused_input(self, serial: str) -> None:
         """Select all and delete existing text in the focused Android input."""
@@ -304,10 +354,22 @@ class MuMuController:
         if mode == "auto":
             try:
                 xml_text = self.dump_ui_xml(instance.serial)
+                # Dedicated multi-box OTP handler (e.g. 6 separate EditText boxes)
+                if field_type == "otp":
+                    otp_digits = re.sub(r"\D+", "", text)
+                    otp_boxes = self.find_otp_boxes(xml_text, len(otp_digits))
+                    if otp_boxes:
+                        box_cmds = [
+                            f"input tap {bx} {by}; sleep 0.1; input text {ch}"
+                            for (bx, by), ch in zip(otp_boxes, otp_digits)
+                        ]
+                        self._adb(["shell", "; ".join(box_cmds)], serial=instance.serial)
+                        return f"Tự động điền từng ô OTP ({len(otp_boxes)} ô)"
+
                 found = self.find_input_field(xml_text, field_type=field_type)
                 if found:
                     x, y, label = found
-                    tap_cmd = f"input tap {x} {y}; sleep 0.15; "
+                    tap_cmd = f"input tap {x} {y}; sleep 0.22; "
                     # Skip slow clear if placeholder is still empty on register-phone
                     if field_type == "phone":
                         node_info = self._find_node_by_resource_id(xml_text, "register-phone")
@@ -588,21 +650,30 @@ class MuMuController:
 
         icon_x = min(860, x2 + 32)
         icon_y = (y1 + y2) // 2
-        # VBAP DatePicker defaults to ~2010 (16yo). Swipe DOWN inside Year ScrollView [1056..1560]
-        # to jump ~8-12 years earlier (e.g. 2010 -> ~1998-2003).
-        # Tap both y=984 and y=1032 for 'Xong' (covers both nav-bar hidden and shown layouts;
-        # underneath is non-clickable whitespace/label so extra tap is harmless).
-        batch = (
-            f"input tap {icon_x} {icon_y}; "
-            "sleep 0.45; "
-            "input swipe 763 1160 763 1560 120; "
-            "sleep 0.35; "
-            "input tap 807 984; "
-            "sleep 0.1; "
-            "input tap 807 1032; "
-            "sleep 0.4"
-        )
-        self._adb(["shell", batch], serial=serial)
+        # Controlled drag (320ms) instead of high-momentum fling so wheel settles cleanly
+        # and fires onMomentumScrollEnd BEFORE tapping 'Xong'.
+        for attempt in range(2):
+            swipe_dur = 260 if attempt == 0 else 180
+            batch = (
+                f"input tap {icon_x} {icon_y}; "
+                "sleep 0.5; "
+                f"input swipe 763 1160 763 1560 {swipe_dur}; "
+                "sleep 0.55; "
+                "input tap 807 984; "
+                "sleep 0.12; "
+                "input tap 807 1032; "
+                "sleep 0.45"
+            )
+            self._adb(["shell", batch], serial=serial)
+
+            # Verify register-dob actually updated to a complete DD/MM/YYYY with year <= max_year
+            check_xml = self.dump_ui_xml(serial)
+            after = self._find_node_by_resource_id(check_xml, "register-dob")
+            if after:
+                after_val = after[1].strip()
+                m_after = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", after_val)
+                if m_after and 1950 <= int(m_after.group(3)) <= max_year:
+                    return f"Ngày sinh OK ({after_val})"
         return "Ngày sinh nhanh (<2006)"
 
     def fill_register_profile(
