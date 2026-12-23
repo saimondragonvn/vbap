@@ -15,9 +15,12 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from mumu_controller import MuMuController, MuMuError, MuMuInstance
+
+DEFAULT_POST_FILE = Path(__file__).resolve().parent / "default_post.txt"
 
 POPUP_DISMISS_LABELS = (
     "Cho phép",
@@ -38,6 +41,15 @@ class SmartMacroConfig:
     company: str = "Doanh Nghiệp Khác"
     location: str = "Hà Nội"
     save_profile: bool = True
+    create_post: bool = True
+    post_text: str = ""
+    post_image_number: int = 5  # 1-based gallery photo index (5 = ảnh số 5)
+
+
+def load_default_post_text(path: Path = DEFAULT_POST_FILE) -> str:
+    if path.exists():
+        return path.read_text(encoding="utf-8").strip()
+    return ""
 
 
 def _parse_xml(xml_text: str) -> ET.Element | None:
@@ -551,6 +563,109 @@ class VBAPSmartMacro:
 
         return " | ".join(notes) if notes else "Không có trường cần cập nhật"
 
+    def _goto_newsfeed(
+        self,
+        inst: MuMuInstance,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> bool:
+        serial = inst.serial
+        for _ in range(5):
+            if stop_check and stop_check():
+                return False
+            act = _activity_name(self.mumu.get_current_focus(serial))
+            if act == "NewsfeedScreen":
+                return True
+            if act in ("ProfileSettingScreen", "EditProfileScreen"):
+                self.mumu.adb_tap(serial, 68, 104)
+                time.sleep(0.7)
+                continue
+            if act == "ProfileScreen":
+                self.mumu.adb_tap(serial, 68, 1540)  # Trang chủ tab
+                time.sleep(1.0)
+                continue
+            if not self._dismiss_popups(serial):
+                time.sleep(0.6)
+        return _activity_name(self.mumu.get_current_focus(serial)) == "NewsfeedScreen"
+
+    def create_post(
+        self,
+        inst: MuMuInstance,
+        cfg: SmartMacroConfig,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> str:
+        """
+        Create & publish a post on VBAP:
+        1) Open composer bar ('Đăng gì đó để kiếm thêm bắp nào') on NewsfeedScreen.
+        2) Attach gallery photo #N (default: #5) FIRST while keyboard is closed (never triggers ESC/BACK).
+        3) Inject full UTF-8 Vietnamese text via MuMuManager `input_text`.
+        4) Tap 'Đăng' top-right (807, 152) and wait briefly for upload to start/complete.
+        """
+        post_text = (cfg.post_text or "").strip()
+        if not post_text:
+            return "Bỏ qua đăng bài (nội dung trống)"
+
+        serial = inst.serial
+        if not self._goto_newsfeed(inst, stop_check=stop_check):
+            raise MuMuError("Không quay về được trang chủ (NewsfeedScreen) để đăng bài.")
+
+        # 1. Tap composer bar on NewsfeedScreen
+        self.mumu.adb_tap(serial, 450, 980)
+        time.sleep(1.1)
+
+        # 2. Tap gallery photo icon at bottom toolbar [32,1416][98,1472] BEFORE keyboard opens
+        self.mumu.adb_tap(serial, 65, 1444)
+        time.sleep(1.1)
+
+        # 3. Pick gallery photo #N (1-based -> 0-based tile index)
+        target_idx = max(0, int(cfg.post_image_number) - 1)
+        # Known 900x1600 fallback coords for 3-column grid (row = idx//3, col = idx%3)
+        fb_col = target_idx % 3
+        fb_row = target_idx // 3
+        pick_pt = (147 + fb_col * 300, 373 + fb_row * 303)
+        try:
+            gal_xml = self.mumu.dump_ui_xml(serial, timeout=6)
+            tiles = _find_gallery_tiles(gal_xml)
+            if tiles:
+                safe_idx = min(target_idx, len(tiles) - 1)
+                pick_pt = tiles[safe_idx]
+        except Exception:
+            pass
+
+        self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
+        time.sleep(0.55)
+
+        # 4. Tap 'Thêm' (dynamic with exact known fallback 802, 152)
+        add_pt = (802, 152)
+        try:
+            add_hit = self._wait_for_label(
+                serial,
+                ("Thêm",),
+                timeout=3.5,
+                require_clickable=True,
+                stop_check=stop_check,
+            )
+            if add_hit:
+                add_pt = add_hit[0]
+        except Exception:
+            pass
+        self.mumu.adb_tap(serial, add_pt[0], add_pt[1])
+        time.sleep(1.0)
+
+        # 5. Tap content box ABOVE attached image preview and inject full Vietnamese text
+        # (NEVER call hide_keyboard here — ESC/BACK dismisses the composer bottom sheet!)
+        self.mumu.adb_tap(serial, 450, 420)
+        time.sleep(0.35)
+        self.mumu.input_unicode_text(inst, post_text)
+        time.sleep(0.9)
+
+        if stop_check and stop_check():
+            return "Đã dừng trước khi bấm Đăng"
+
+        # 6. Tap 'Đăng' top-right (visible even while keyboard is open!)
+        self.mumu.adb_tap(serial, 807, 152)
+        time.sleep(3.5)
+        return f"Đã đăng bài + ảnh #{cfg.post_image_number}"
+
     def run(
         self,
         inst: MuMuInstance,
@@ -558,7 +673,7 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
         on_step: Callable[[str], None] | None = None,
     ) -> str:
-        """Execute full VBAP Smart Macro: change avatar -> select company & location -> save."""
+        """Execute full VBAP Smart Macro: change avatar -> company & location -> create post."""
         self.mumu.connect(inst)
         results: list[str] = []
 
@@ -574,5 +689,13 @@ class VBAPSmartMacro:
             if on_step:
                 on_step("Smart Macro: Chọn doanh nghiệp & địa điểm...")
             results.append(self.update_company_and_location(inst, cfg, stop_check=stop_check))
+
+        if stop_check and stop_check():
+            return "Đã dừng Smart Macro"
+
+        if cfg.create_post and cfg.post_text.strip():
+            if on_step:
+                on_step(f"Smart Macro: Đăng bài + ảnh #{cfg.post_image_number}...")
+            results.append(self.create_post(inst, cfg, stop_check=stop_check))
 
         return " | ".join(results) if results else "Smart Macro hoàn tất"

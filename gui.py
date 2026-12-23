@@ -18,7 +18,12 @@ from mumu_controller import (
     focus_mumu_window,
     format_phone_for_input,
 )
-from vbap_smart_macro import SmartMacroConfig, VBAPSmartMacro
+from vbap_smart_macro import (
+    DEFAULT_POST_FILE,
+    SmartMacroConfig,
+    VBAPSmartMacro,
+    load_default_post_text,
+)
 
 NETWORK_OPTIONS = ("Tự động (bỏ trống)", "viettel", "mobifone", "vinaphone", "vietnamobile", "gmobile")
 
@@ -197,6 +202,24 @@ class VBAPHupSMSApp(tk.Tk):
             text="Chạy Smart Macro ngay (0đ)",
             command=self._run_smart_macro_only_batch,
         ).pack(side=tk.RIGHT)
+
+        post_row = ttk.Frame(mmor_box)
+        post_row.pack(fill=tk.X, pady=(0, 6))
+        self.smart_post_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(post_row, text="Đăng bài sau khi sửa hồ sơ", variable=self.smart_post_var).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(post_row, text="Ảnh số:").pack(side=tk.LEFT)
+        self.post_image_var = tk.StringVar(value="5")
+        ttk.Entry(post_row, textvariable=self.post_image_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Button(post_row, text="Xem / Sửa nội dung bài đăng", command=self._open_post_editor).pack(side=tk.LEFT)
+        self._post_text_cache = load_default_post_text(DEFAULT_POST_FILE)
+        self.lbl_post_preview = ttk.Label(
+            post_row,
+            text=f"({len(self._post_text_cache)} ký tự — default_post.txt)",
+            foreground="#475569",
+        )
+        self.lbl_post_preview.pack(side=tk.LEFT, padx=(8, 0))
 
         mmor_row = ttk.Frame(mmor_box)
         mmor_row.pack(fill=tk.X)
@@ -453,6 +476,47 @@ class VBAPHupSMSApp(tk.Tk):
             return None
         return self.filtered_services[idx]
 
+    def _build_smart_macro_config(self) -> SmartMacroConfig:
+        try:
+            img_num = max(1, int(self.post_image_var.get().strip()))
+        except ValueError:
+            img_num = 5
+        return SmartMacroConfig(
+            change_avatar=self.smart_avatar_var.get(),
+            randomize_avatar=self.smart_rand_avatar_var.get(),
+            company=self.company_var.get().strip(),
+            location=self.location_var.get().strip(),
+            save_profile=True,
+            create_post=self.smart_post_var.get(),
+            post_text=self._post_text_cache.strip(),
+            post_image_number=img_num,
+        )
+
+    def _open_post_editor(self) -> None:
+        win = tk.Toplevel(self)
+        win.title("Nội dung bài đăng VBAP (default_post.txt)")
+        win.geometry("560x420")
+        win.transient(self)
+        win.grab_set()
+
+        txt = scrolledtext.ScrolledText(win, font=("Segoe UI", 10), wrap=tk.WORD)
+        txt.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 6))
+        txt.insert("1.0", self._post_text_cache)
+
+        bar = ttk.Frame(win, padding=(10, 0, 10, 10))
+        bar.pack(fill=tk.X)
+
+        def _save() -> None:
+            content = txt.get("1.0", tk.END).strip()
+            DEFAULT_POST_FILE.write_text(content + "\n", encoding="utf-8")
+            self._post_text_cache = content
+            self.lbl_post_preview.configure(text=f"({len(content)} ký tự — default_post.txt)")
+            self.log(f"Đã lưu nội dung bài đăng ({len(content)} ký tự) vào default_post.txt.")
+            win.destroy()
+
+        ttk.Button(bar, text="Lưu nội dung", command=_save).pack(side=tk.RIGHT)
+        ttk.Button(bar, text="Đóng", command=win.destroy).pack(side=tk.RIGHT, padx=(0, 8))
+
     # --- Multi-Emulator Macro Actions ---
     def _run_macro_batch(self) -> None:
         if not self.runner:
@@ -469,13 +533,7 @@ class VBAPHupSMSApp(tk.Tk):
         net_val = self.network_var.get()
         mmor_path = self._get_selected_mmor_path()
         post_mode = self.post_otp_mode_var.get()
-        smart_cfg = SmartMacroConfig(
-            change_avatar=self.smart_avatar_var.get(),
-            randomize_avatar=self.smart_rand_avatar_var.get(),
-            company=self.company_var.get().strip(),
-            location=self.location_var.get().strip(),
-            save_profile=True,
-        )
+        smart_cfg = self._build_smart_macro_config()
         options = MacroOptions(
             service_id=svc.id,
             network=None if net_val == NETWORK_OPTIONS[0] else net_val,
@@ -508,17 +566,12 @@ class VBAPHupSMSApp(tk.Tk):
         if not instances:
             messagebox.showwarning("Chưa chọn máy ảo", "Hãy mở ít nhất 1 máy ảo MuMu và tích chọn ở mục 2.")
             return
-        smart_cfg = SmartMacroConfig(
-            change_avatar=self.smart_avatar_var.get(),
-            randomize_avatar=self.smart_rand_avatar_var.get(),
-            company=self.company_var.get().strip(),
-            location=self.location_var.get().strip(),
-            save_profile=True,
-        )
+        smart_cfg = self._build_smart_macro_config()
         self._standalone_mmor_stop.clear()
         self.log(
             f"=== CHẠY SMART MACRO (0đ) cho {', '.join(i.name for i in instances)} "
-            f"| AVT={smart_cfg.change_avatar} | DN='{smart_cfg.company}' | ĐĐ='{smart_cfg.location}' ==="
+            f"| AVT={smart_cfg.change_avatar} | DN='{smart_cfg.company}' | ĐĐ='{smart_cfg.location}' "
+            f"| Đăng bài={smart_cfg.create_post} (ảnh #{smart_cfg.post_image_number}) ==="
         )
 
         for inst in instances:

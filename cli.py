@@ -12,7 +12,12 @@ from hupsms_client import HupSMSClient, HupSMSError
 from macro_runner import MacroOptions, MultiMuMuMacroRunner
 from mmor_player import DEFAULT_MMOR_DIR, MmorPlayer
 from mumu_controller import MuMuController, MuMuError, MuMuInstance
-from vbap_smart_macro import SmartMacroConfig, VBAPSmartMacro
+from vbap_smart_macro import (
+    DEFAULT_POST_FILE,
+    SmartMacroConfig,
+    VBAPSmartMacro,
+    load_default_post_text,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--company", type=str, default=None, help="Tên Doanh nghiệp/Tổ chức (mặc định: Doanh Nghiệp Khác)")
     p.add_argument("--location", type=str, default=None, help="Tên Địa danh (mặc định: Hà Nội)")
     p.add_argument("--no-avatar", action="store_true", help="Bỏ qua bước đổi ảnh đại diện trong Smart Macro")
+    p.add_argument("--no-post", action="store_true", help="Bỏ qua bước đăng bài trong Smart Macro")
+    p.add_argument("--post-image", type=int, default=5, help="Số thứ tự ảnh trong thư viện khi đăng bài (mặc định: 5)")
+    p.add_argument("--post-file", type=str, default=None, help="File txt chứa nội dung bài đăng (mặc định: default_post.txt)")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
     return p
 
@@ -106,12 +114,16 @@ def main() -> int:
 
         if args.smart_macro_only:
             targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
+            post_text = load_default_post_text(Path(args.post_file) if args.post_file else DEFAULT_POST_FILE)
             smart_cfg = SmartMacroConfig(
                 change_avatar=not args.no_avatar,
                 randomize_avatar=True,
                 company=args.company if args.company is not None else cfg.default_company,
                 location=args.location if args.location is not None else cfg.default_location,
                 save_profile=True,
+                create_post=not args.no_post,
+                post_text=post_text,
+                post_image_number=args.post_image,
             )
             smart = VBAPSmartMacro(mumu)
             for inst in targets:
@@ -156,6 +168,9 @@ def main() -> int:
                     company=args.company if args.company is not None else cfg.default_company,
                     location=args.location if args.location is not None else cfg.default_location,
                     save_profile=True,
+                    create_post=not args.no_post,
+                    post_text=load_default_post_text(Path(args.post_file) if args.post_file else DEFAULT_POST_FILE),
+                    post_image_number=args.post_image,
                 ),
                 run_mmor_after_otp=mmor_path is not None and bool(args.mmor),
                 mmor_path=mmor_path,

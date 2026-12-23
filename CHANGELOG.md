@@ -2,6 +2,17 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.5.0] — 2026-12-23 21:51:18
+- **Release**: `v1.5.0 — Them-buoc-dang-bai-tho-kem-anh (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.4.0`)
+- **Summary**: Them buoc dang bai tho kem anh so 5 vao Smart Macro VBAP (default_post.txt + UI editor) va fix clipped header label
+- **Diff Stat**: `3 files changed, 209 insertions(+), 18 deletions(-)`
+- **Key Files**:
+- + `default_post.txt` (added)
+- ~ `cli.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.4.0] — 2026-12-23 21:46:16
 - **Release**: `v1.4.0 — Them-smart-macro-vbap-vbap-smart-macro (2026-12-23)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.3.1`)
