@@ -18,6 +18,7 @@ from mumu_controller import (
     focus_mumu_window,
     format_phone_for_input,
 )
+from vbap_smart_macro import SmartMacroConfig, VBAPSmartMacro
 
 NETWORK_OPTIONS = ("Tự động (bỏ trống)", "viettel", "mobifone", "vinaphone", "vietnamobile", "gmobile")
 
@@ -150,34 +151,72 @@ class VBAPHupSMSApp(tk.Tk):
         ttk.Button(form_box, text="Điền Form thử (0đ)", command=self._fill_form_only_batch).grid(row=0, column=7, sticky="e")
         form_box.columnconfigure(7, weight=1)
 
-        # --- 2c. Post-OTP MuMu Operation Recorder (.mmor) Macro ---
-        mmor_box = ttk.LabelFrame(main, text="2c. Tự chạy Macro MuMu (.mmor) sau khi xác nhận OTP thành công", padding=8)
+        # --- 2c. Post-OTP Macro (Smart Macro UI-aware OR .mmor) ---
+        mmor_box = ttk.LabelFrame(main, text="2c. Tự chạy Macro sau khi xác nhận OTP thành công", padding=8)
         mmor_box.pack(fill=tk.X, pady=(0, 8))
 
+        mode_row = ttk.Frame(mmor_box)
+        mode_row.pack(fill=tk.X, pady=(0, 6))
+        self.post_otp_mode_var = tk.StringVar(value="smart")
+        ttk.Radiobutton(
+            mode_row,
+            text="Smart Macro VBAP (Bắt đúng nút, không lệch)",
+            variable=self.post_otp_mode_var,
+            value="smart",
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Radiobutton(
+            mode_row,
+            text="Macro quay tay (.mmor)",
+            variable=self.post_otp_mode_var,
+            value="mmor",
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Radiobutton(
+            mode_row,
+            text="Không chạy",
+            variable=self.post_otp_mode_var,
+            value="none",
+        ).pack(side=tk.LEFT)
+
+        smart_row = ttk.Frame(mmor_box)
+        smart_row.pack(fill=tk.X, pady=(0, 6))
+        self.smart_avatar_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(smart_row, text="Đổi AVT", variable=self.smart_avatar_var).pack(side=tk.LEFT, padx=(0, 8))
+        self.smart_rand_avatar_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(smart_row, text="Random ảnh", variable=self.smart_rand_avatar_var).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(smart_row, text="Doanh nghiệp:").pack(side=tk.LEFT)
+        self.company_var = tk.StringVar(value=self.cfg.default_company)
+        ttk.Entry(smart_row, textvariable=self.company_var, width=20).pack(side=tk.LEFT, padx=(4, 10))
+
+        ttk.Label(smart_row, text="Địa danh:").pack(side=tk.LEFT)
+        self.location_var = tk.StringVar(value=self.cfg.default_location)
+        ttk.Entry(smart_row, textvariable=self.location_var, width=14).pack(side=tk.LEFT, padx=(4, 10))
+
+        ttk.Button(
+            smart_row,
+            text="Chạy Smart Macro ngay (0đ)",
+            command=self._run_smart_macro_only_batch,
+        ).pack(side=tk.RIGHT)
+
+        mmor_row = ttk.Frame(mmor_box)
+        mmor_row.pack(fill=tk.X)
         self.run_mmor_after_otp_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            mmor_box,
-            text="Chạy macro sau OTP",
-            variable=self.run_mmor_after_otp_var,
-        ).grid(row=0, column=0, sticky="w", padx=(0, 10))
-
-        ttk.Label(mmor_box, text="File macro:").grid(row=0, column=1, sticky="w")
+        ttk.Label(mmor_row, text="File .mmor:").pack(side=tk.LEFT)
         self.mmor_var = tk.StringVar()
-        self.cmb_mmor = ttk.Combobox(mmor_box, textvariable=self.mmor_var, state="readonly", width=34)
-        self.cmb_mmor.grid(row=0, column=2, padx=(6, 12), sticky="ew")
+        self.cmb_mmor = ttk.Combobox(mmor_row, textvariable=self.mmor_var, state="readonly", width=34)
+        self.cmb_mmor.pack(side=tk.LEFT, padx=(6, 12), fill=tk.X, expand=True)
 
-        ttk.Label(mmor_box, text="Tốc độ:").grid(row=0, column=3, sticky="w")
+        ttk.Label(mmor_row, text="Tốc độ:").pack(side=tk.LEFT)
         self.mmor_speed_var = tk.StringVar(value="1.0x")
         ttk.Combobox(
-            mmor_box,
+            mmor_row,
             textvariable=self.mmor_speed_var,
             values=("0.75x", "1.0x", "1.25x", "1.5x", "2.0x"),
             state="readonly",
             width=7,
-        ).grid(row=0, column=4, padx=(4, 12), sticky="w")
+        ).pack(side=tk.LEFT, padx=(4, 12))
 
-        ttk.Button(mmor_box, text="Chạy Macro .mmor ngay", command=self._run_mmor_only_batch).grid(row=0, column=5, sticky="e")
-        mmor_box.columnconfigure(2, weight=1)
+        ttk.Button(mmor_row, text="Chạy .mmor ngay", command=self._run_mmor_only_batch).pack(side=tk.RIGHT)
 
         # --- 3. Service Picker ---
         svc_box = ttk.LabelFrame(main, text="3. Chọn dịch vụ OTP trên HupSMS", padding=8)
@@ -429,6 +468,14 @@ class VBAPHupSMSApp(tk.Tk):
 
         net_val = self.network_var.get()
         mmor_path = self._get_selected_mmor_path()
+        post_mode = self.post_otp_mode_var.get()
+        smart_cfg = SmartMacroConfig(
+            change_avatar=self.smart_avatar_var.get(),
+            randomize_avatar=self.smart_rand_avatar_var.get(),
+            company=self.company_var.get().strip(),
+            location=self.location_var.get().strip(),
+            save_profile=True,
+        )
         options = MacroOptions(
             service_id=svc.id,
             network=None if net_val == NETWORK_OPTIONS[0] else net_val,
@@ -443,16 +490,67 @@ class VBAPHupSMSApp(tk.Tk):
             wait_for_otp=True,
             auto_paste_otp=self.auto_paste_otp_var.get(),
             auto_click_confirm_otp=self.auto_confirm_otp_var.get(),
-            run_mmor_after_otp=self.run_mmor_after_otp_var.get(),
+            post_otp_mode=post_mode,
+            smart_macro=smart_cfg,
+            run_mmor_after_otp=(post_mode == "mmor"),
             mmor_path=mmor_path,
             mmor_speed=self._get_mmor_speed(),
         )
 
         self.log(
             f"=== BẮT ĐẦU MACRO SONG SONG cho {len(instances)} máy: "
-            f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} ==="
+            f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} | Sau OTP: {post_mode} ==="
         )
         self.runner.start_batch(instances, options)
+
+    def _run_smart_macro_only_batch(self) -> None:
+        instances = self._get_checked_instances()
+        if not instances:
+            messagebox.showwarning("Chưa chọn máy ảo", "Hãy mở ít nhất 1 máy ảo MuMu và tích chọn ở mục 2.")
+            return
+        smart_cfg = SmartMacroConfig(
+            change_avatar=self.smart_avatar_var.get(),
+            randomize_avatar=self.smart_rand_avatar_var.get(),
+            company=self.company_var.get().strip(),
+            location=self.location_var.get().strip(),
+            save_profile=True,
+        )
+        self._standalone_mmor_stop.clear()
+        self.log(
+            f"=== CHẠY SMART MACRO (0đ) cho {', '.join(i.name for i in instances)} "
+            f"| AVT={smart_cfg.change_avatar} | DN='{smart_cfg.company}' | ĐĐ='{smart_cfg.location}' ==="
+        )
+
+        for inst in instances:
+            st = EmulatorJobState(instance=inst, phase="Smart Macro: Bắt đầu...")
+            self._on_job_state_update(st)
+
+            def _worker(target_inst: MuMuInstance = inst, target_st: EmulatorJobState = st) -> None:
+                try:
+                    smart = VBAPSmartMacro(self.mumu)
+
+                    def _on_step(phase_text: str) -> None:
+                        target_st.phase = phase_text
+                        self._on_job_state_update(target_st)
+                        self.log(f"[{target_inst.name}] {phase_text}")
+
+                    res = smart.run(
+                        target_inst,
+                        smart_cfg,
+                        stop_check=self._standalone_mmor_stop.is_set,
+                        on_step=_on_step,
+                    )
+                    target_st.phase = "XONG Smart Macro" if not self._standalone_mmor_stop.is_set() else "Đã dừng Smart Macro"
+                    target_st.note = res
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] {res}")
+                except MuMuError as exc:
+                    target_st.phase = "LỖI Smart Macro"
+                    target_st.note = str(exc)
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] LỖI Smart Macro: {exc}")
+
+            threading.Thread(target=_worker, daemon=True).start()
 
     def _run_mmor_only_batch(self) -> None:
         instances = self._get_checked_instances()

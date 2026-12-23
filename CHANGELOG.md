@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.4.0] — 2026-12-23 21:46:16
+- **Release**: `v1.4.0 — Them-smart-macro-vbap-vbap-smart-macro (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.3.1`)
+- **Summary**: Them Smart Macro VBAP (vbap_smart_macro.py): tu doi AVT, chon Doanh Nghiep Khac, chon Ha Noi va Luu ho so
+- **Diff Stat**: `4 files changed, 183 insertions(+), 22 deletions(-)`
+- **Key Files**:
+- + `vbap_smart_macro.py` (added)
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `macro_runner.py` (modified)
+
 ## [v1.3.1] — 2026-12-23 21:16:33
 - **Release**: `v1.3.1 — Dan-otp-tuc-thi-0-4s-bang (2026-12-23)`
 - **Level / Type**: `PATCH` / `perf` (from `v1.3.0`)

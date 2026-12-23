@@ -11,6 +11,7 @@ from typing import Callable
 from hupsms_client import HupSMSClient, HupSMSError, OrderStatus, RentOrder
 from mmor_player import MmorPlayer, MmorStep
 from mumu_controller import MuMuController, MuMuError, MuMuInstance, copy_to_windows_clipboard, format_phone_for_input
+from vbap_smart_macro import SmartMacroConfig, VBAPSmartMacro
 
 
 @dataclass
@@ -42,6 +43,8 @@ class MacroOptions:
     wait_for_otp: bool = True
     auto_paste_otp: bool = True
     auto_click_confirm_otp: bool = False
+    post_otp_mode: str = "smart"  # "smart" | "mmor" | "none"
+    smart_macro: SmartMacroConfig | None = None
     run_mmor_after_otp: bool = True
     mmor_path: Path | None = None
     mmor_speed: float = 1.0
@@ -247,19 +250,45 @@ class MultiMuMuMacroRunner:
                         if c_note:
                             self._emit_log(f"[{inst.name}] {c_note}")
 
-                    # 6. Verify OTP succeeded, then replay MuMu .mmor macro (e.g. VBAP(1).mmor)
-                    if options.run_mmor_after_otp and options.mmor_path:
+                    # 6. Verify OTP succeeded, then run Smart Macro or MuMu .mmor macro
+                    should_post = (
+                        (options.post_otp_mode == "smart" and options.smart_macro is not None)
+                        or (options.post_otp_mode == "mmor" and options.run_mmor_after_otp and options.mmor_path)
+                    )
+                    if should_post:
                         st.phase = "6. Xác nhận qua OTP..."
                         self._emit_state(st)
                         ok_otp, confirm_note = self.mumu.wait_until_otp_confirmed(
                             inst,
                             timeout_seconds=18.0,
-                            poll_interval=1.5,
+                            poll_interval=1.0,
                             stop_check=self._stop_event.is_set,
                         )
                         self._emit_log(f"[{inst.name}] {confirm_note}")
                         if ok_otp and not self._stop_event.is_set():
                             time.sleep(options.mmor_delay_after_otp)
+                            if options.post_otp_mode == "smart" and options.smart_macro is not None:
+                                smart = VBAPSmartMacro(self.mumu)
+
+                                def _on_smart(phase_text: str) -> None:
+                                    st.phase = f"7. {phase_text}"
+                                    self._emit_state(st)
+                                    self._emit_log(f"[{inst.name}] {phase_text}")
+
+                                res = smart.run(
+                                    inst,
+                                    options.smart_macro,
+                                    stop_check=self._stop_event.is_set,
+                                    on_step=_on_smart,
+                                )
+                                st.note = res
+                                st.phase = "XONG (OTP + Smart)" if not self._stop_event.is_set() else "Đã dừng Macro"
+                                st.is_done = True
+                                self._emit_state(st)
+                                self._emit_log(f"[{inst.name}] {res}")
+                                return
+
+                            assert options.mmor_path is not None
                             player = MmorPlayer(self.mumu)
                             mmor_name = options.mmor_path.stem
 

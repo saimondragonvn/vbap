@@ -12,6 +12,7 @@ from hupsms_client import HupSMSClient, HupSMSError
 from macro_runner import MacroOptions, MultiMuMuMacroRunner
 from mmor_player import DEFAULT_MMOR_DIR, MmorPlayer
 from mumu_controller import MuMuController, MuMuError, MuMuInstance
+from vbap_smart_macro import SmartMacroConfig, VBAPSmartMacro
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,6 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mmor-speed", type=float, default=1.0, help="Tốc độ chạy macro .mmor (mặc định: 1.0)")
     p.add_argument("--no-mmor", action="store_true", help="Không tự chạy macro .mmor sau khi xác nhận OTP")
     p.add_argument("--run-mmor-only", action="store_true", help="Chỉ chạy file macro .mmor cho các máy ảo đang mở")
+    p.add_argument("--smart-macro-only", action="store_true", help="Chỉ chạy Smart Macro (Đổi AVT + Doanh nghiệp + Địa điểm, 0đ)")
+    p.add_argument("--company", type=str, default=None, help="Tên Doanh nghiệp/Tổ chức (mặc định: Doanh Nghiệp Khác)")
+    p.add_argument("--location", type=str, default=None, help="Tên Địa danh (mặc định: Hà Nội)")
+    p.add_argument("--no-avatar", action="store_true", help="Bỏ qua bước đổi ảnh đại diện trong Smart Macro")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
     return p
 
@@ -99,6 +104,21 @@ def main() -> int:
                 print(f"[{inst.name}] {note}")
             return 0
 
+        if args.smart_macro_only:
+            targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
+            smart_cfg = SmartMacroConfig(
+                change_avatar=not args.no_avatar,
+                randomize_avatar=True,
+                company=args.company if args.company is not None else cfg.default_company,
+                location=args.location if args.location is not None else cfg.default_location,
+                save_profile=True,
+            )
+            smart = VBAPSmartMacro(mumu)
+            for inst in targets:
+                res = smart.run(inst, smart_cfg, on_step=lambda msg, n=inst.name: print(f"[{n}] {msg}"))
+                print(f"[{inst.name}] XONG: {res}")
+            return 0
+
         if args.run_mmor_only:
             targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
             mmor_arg = args.mmor or cfg.default_mmor_script
@@ -129,7 +149,15 @@ def main() -> int:
                 auto_click_register=not args.no_auto_register,
                 wait_for_otp=args.wait_otp or args.macro_all,
                 auto_paste_otp=args.auto_paste_otp or args.macro_all,
-                run_mmor_after_otp=mmor_path is not None,
+                post_otp_mode="none" if args.no_mmor else ("mmor" if args.mmor else "smart"),
+                smart_macro=SmartMacroConfig(
+                    change_avatar=not args.no_avatar,
+                    randomize_avatar=True,
+                    company=args.company if args.company is not None else cfg.default_company,
+                    location=args.location if args.location is not None else cfg.default_location,
+                    save_profile=True,
+                ),
+                run_mmor_after_otp=mmor_path is not None and bool(args.mmor),
                 mmor_path=mmor_path,
                 mmor_speed=args.mmor_speed,
             )
