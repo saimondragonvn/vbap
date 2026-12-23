@@ -787,3 +787,81 @@ class MuMuController:
             done_parts.append(dob_note)
 
         return " | ".join(done_parts) if done_parts else "Không điền trường nào"
+
+    # --- Low-level helpers for .mmor replay & post-OTP verification ---
+    def adb_tap(self, serial: str, x: int, y: int) -> None:
+        self._adb(["shell", "input", "tap", str(x), str(y)], serial=serial)
+
+    def adb_swipe(self, serial: str, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 250) -> None:
+        self._adb(
+            ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(max(40, duration_ms))],
+            serial=serial,
+        )
+
+    def adb_backspaces(self, serial: str, count: int = 1) -> None:
+        if count <= 0:
+            return
+        keys = ["67"] * min(count, 40)
+        self._adb(["shell", "input", "keyevent"] + keys, serial=serial)
+
+    def input_unicode_text(self, instance: MuMuInstance, text: str) -> None:
+        """
+        Inject Unicode / Vietnamese / multi-line text using MuMuManager's native `input_text` tool cmd.
+        Falls back to ADB `input text` for plain ASCII if MuMuManager is unavailable.
+        """
+        if not text:
+            return
+        if Path(self.mumu_manager_path).exists() and instance.index != "":
+            res = _run_hidden(
+                [
+                    self.mumu_manager_path,
+                    "control",
+                    "-v",
+                    instance.index,
+                    "tool",
+                    "cmd",
+                    "--cmd",
+                    "input_text",
+                    "--text",
+                    text,
+                ],
+                timeout=15,
+            )
+            if res.returncode == 0:
+                return
+        # Fallback for plain ASCII
+        self._adb(["shell", "input", "text", self._escape_adb_text(text)], serial=instance.serial)
+
+    def wait_until_otp_confirmed(
+        self,
+        instance: MuMuInstance,
+        timeout_seconds: float = 18.0,
+        poll_interval: float = 1.5,
+        stop_check=None,
+    ) -> tuple[bool, str]:
+        """
+        Verify that the app has transitioned away from the 'Nhập mã xác minh' OTP screen
+        (indicating OTP verification succeeded).
+        """
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            if stop_check and stop_check():
+                return False, "Đã dừng chờ xác nhận OTP"
+            try:
+                focus = self.get_current_focus(instance.serial)
+                # If activity already left RegisterScreen (e.g. moved to Main/Home/EditProfile)
+                if focus and "RegisterScreen" not in focus and "VerifyOtp" not in focus:
+                    return True, f"Đã qua màn hình OTP ({focus.split('/')[-1].rstrip('}')})"
+
+                xml_text = self.dump_ui_xml(instance.serial)
+                still_on_otp = (
+                    "otp-input-container" in xml_text
+                    or "Nhập mã xác minh" in xml_text
+                    or "Gửi lại mã" in xml_text
+                )
+                if not still_on_otp:
+                    return True, "Đã xác nhận OTP thành công (rời màn hình OTP)"
+            except MuMuError:
+                pass
+            time.sleep(poll_interval)
+        return False, "Hết thời gian chờ chuyển màn hình sau OTP"

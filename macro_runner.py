@@ -5,9 +5,11 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from hupsms_client import HupSMSClient, HupSMSError, OrderStatus, RentOrder
+from mmor_player import MmorPlayer, MmorStep
 from mumu_controller import MuMuController, MuMuError, MuMuInstance, copy_to_windows_clipboard, format_phone_for_input
 
 
@@ -40,6 +42,10 @@ class MacroOptions:
     wait_for_otp: bool = True
     auto_paste_otp: bool = True
     auto_click_confirm_otp: bool = False
+    run_mmor_after_otp: bool = True
+    mmor_path: Path | None = None
+    mmor_speed: float = 1.0
+    mmor_delay_after_otp: float = 1.5
     poll_interval: float = 3.0
     max_wait_seconds: int = 240
     rent_stagger_seconds: float = 0.6
@@ -241,6 +247,45 @@ class MultiMuMuMacroRunner:
                         )
                         if c_note:
                             self._emit_log(f"[{inst.name}] {c_note}")
+
+                    # 6. Verify OTP succeeded, then replay MuMu .mmor macro (e.g. VBAP(1).mmor)
+                    if options.run_mmor_after_otp and options.mmor_path:
+                        st.phase = "6. Xác nhận qua OTP..."
+                        self._emit_state(st)
+                        ok_otp, confirm_note = self.mumu.wait_until_otp_confirmed(
+                            inst,
+                            timeout_seconds=18.0,
+                            poll_interval=1.5,
+                            stop_check=self._stop_event.is_set,
+                        )
+                        self._emit_log(f"[{inst.name}] {confirm_note}")
+                        if ok_otp and not self._stop_event.is_set():
+                            time.sleep(options.mmor_delay_after_otp)
+                            player = MmorPlayer(self.mumu)
+                            mmor_name = options.mmor_path.stem
+
+                            def _on_mmor_step(idx: int, total: int, _step: MmorStep) -> None:
+                                st.phase = f"7. Macro {mmor_name} ({idx}/{total})"
+                                self._emit_state(st)
+
+                            self._emit_log(
+                                f"[{inst.name}] Bắt đầu chạy macro [{options.mmor_path.name}] (tốc độ {options.mmor_speed}x)..."
+                            )
+                            mmor_result = player.play(
+                                instance=inst,
+                                mmor_path=options.mmor_path,
+                                speed=options.mmor_speed,
+                                stop_check=self._stop_event.is_set,
+                                on_progress=_on_mmor_step,
+                            )
+                            st.note = mmor_result
+                            st.phase = "XONG (OTP + Macro)" if not self._stop_event.is_set() else "Đã dừng Macro"
+                            st.is_done = True
+                            self._emit_state(st)
+                            self._emit_log(f"[{inst.name}] {mmor_result}")
+                            return
+                        else:
+                            st.note = f"OTP {final_status.otp} — {confirm_note}"
                 st.phase = "XONG (Có OTP)"
                 st.is_done = True
                 self._emit_state(st)

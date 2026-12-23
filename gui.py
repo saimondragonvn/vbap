@@ -10,6 +10,7 @@ from tkinter import messagebox, scrolledtext, ttk
 from config import AppConfig, load_config
 from hupsms_client import HupSMSClient, HupSMSError, OTPService
 from macro_runner import EmulatorJobState, MacroOptions, MultiMuMuMacroRunner
+from mmor_player import DEFAULT_MMOR_DIR, MmorPlayer, MmorStep, discover_mmor_files, parse_mmor_file
 from mumu_controller import (
     MuMuController,
     MuMuError,
@@ -37,7 +38,9 @@ class VBAPHupSMSApp(tk.Tk):
         self.filtered_services: list[OTPService] = []
         self.mumu_instances: list[MuMuInstance] = []
         self.mumu_check_vars: dict[str, tk.BooleanVar] = {}
+        self.mmor_files = []
         self.job_states: dict[str, EmulatorJobState] = {}
+        self._standalone_mmor_stop = threading.Event()
 
         self._build_ui()
         self._init_client_and_load()
@@ -146,6 +149,35 @@ class VBAPHupSMSApp(tk.Tk):
 
         ttk.Button(form_box, text="Điền Form thử (0đ)", command=self._fill_form_only_batch).grid(row=0, column=7, sticky="e")
         form_box.columnconfigure(7, weight=1)
+
+        # --- 2c. Post-OTP MuMu Operation Recorder (.mmor) Macro ---
+        mmor_box = ttk.LabelFrame(main, text="2c. Tự chạy Macro MuMu (.mmor) sau khi xác nhận OTP thành công", padding=8)
+        mmor_box.pack(fill=tk.X, pady=(0, 8))
+
+        self.run_mmor_after_otp_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            mmor_box,
+            text="Chạy macro sau OTP",
+            variable=self.run_mmor_after_otp_var,
+        ).grid(row=0, column=0, sticky="w", padx=(0, 10))
+
+        ttk.Label(mmor_box, text="File macro:").grid(row=0, column=1, sticky="w")
+        self.mmor_var = tk.StringVar()
+        self.cmb_mmor = ttk.Combobox(mmor_box, textvariable=self.mmor_var, state="readonly", width=34)
+        self.cmb_mmor.grid(row=0, column=2, padx=(6, 12), sticky="ew")
+
+        ttk.Label(mmor_box, text="Tốc độ:").grid(row=0, column=3, sticky="w")
+        self.mmor_speed_var = tk.StringVar(value="1.0x")
+        ttk.Combobox(
+            mmor_box,
+            textvariable=self.mmor_speed_var,
+            values=("0.75x", "1.0x", "1.25x", "1.5x", "2.0x"),
+            state="readonly",
+            width=7,
+        ).grid(row=0, column=4, padx=(4, 12), sticky="w")
+
+        ttk.Button(mmor_box, text="Chạy Macro .mmor ngay", command=self._run_mmor_only_batch).grid(row=0, column=5, sticky="e")
+        mmor_box.columnconfigure(2, weight=1)
 
         # --- 3. Service Picker ---
         svc_box = ttk.LabelFrame(main, text="3. Chọn dịch vụ OTP trên HupSMS", padding=8)
@@ -259,6 +291,40 @@ class VBAPHupSMSApp(tk.Tk):
     def _refresh_all(self) -> None:
         self._load_mumu_async()
         self._load_hupsms_async()
+        self._load_mmor_files()
+
+    def _load_mmor_files(self) -> None:
+        files = discover_mmor_files(DEFAULT_MMOR_DIR)
+        self.mmor_files = files
+        labels: list[str] = []
+        default_idx = 0
+        for idx, p in enumerate(files):
+            try:
+                info, _ = parse_mmor_file(p)
+                labels.append(info.label)
+            except Exception:
+                labels.append(p.name)
+            if p.name.lower() == self.cfg.default_mmor_script.lower():
+                default_idx = idx
+        self.cmb_mmor["values"] = labels
+        if labels:
+            self.cmb_mmor.current(default_idx)
+            self.log(f"Đã nạp {len(files)} file macro MuMu (.mmor) từ {DEFAULT_MMOR_DIR.name}.")
+        else:
+            self.mmor_var.set("")
+
+    def _get_selected_mmor_path(self):
+        idx = self.cmb_mmor.current()
+        if idx < 0 or idx >= len(self.mmor_files):
+            return None
+        return self.mmor_files[idx]
+
+    def _get_mmor_speed(self) -> float:
+        raw = self.mmor_speed_var.get().replace("x", "").strip()
+        try:
+            return float(raw)
+        except ValueError:
+            return 1.0
 
     def _load_mumu_async(self) -> None:
         def _worker() -> None:
@@ -362,6 +428,7 @@ class VBAPHupSMSApp(tk.Tk):
             return
 
         net_val = self.network_var.get()
+        mmor_path = self._get_selected_mmor_path()
         options = MacroOptions(
             service_id=svc.id,
             network=None if net_val == NETWORK_OPTIONS[0] else net_val,
@@ -376,6 +443,9 @@ class VBAPHupSMSApp(tk.Tk):
             wait_for_otp=True,
             auto_paste_otp=self.auto_paste_otp_var.get(),
             auto_click_confirm_otp=self.auto_confirm_otp_var.get(),
+            run_mmor_after_otp=self.run_mmor_after_otp_var.get(),
+            mmor_path=mmor_path,
+            mmor_speed=self._get_mmor_speed(),
         )
 
         self.log(
@@ -383,6 +453,50 @@ class VBAPHupSMSApp(tk.Tk):
             f"{', '.join(i.name for i in instances)} | Dịch vụ: {svc.label} ==="
         )
         self.runner.start_batch(instances, options)
+
+    def _run_mmor_only_batch(self) -> None:
+        instances = self._get_checked_instances()
+        if not instances:
+            messagebox.showwarning("Chưa chọn máy ảo", "Hãy mở ít nhất 1 máy ảo MuMu và tích chọn ở mục 2.")
+            return
+        mmor_path = self._get_selected_mmor_path()
+        if not mmor_path:
+            messagebox.showwarning("Chưa có file macro", "Không tìm thấy file .mmor nào trong thư mục Operation Recorder của MuMu.")
+            return
+        speed = self._get_mmor_speed()
+        self._standalone_mmor_stop.clear()
+        self.log(f"=== CHẠY MACRO [{mmor_path.name}] ({speed}x) cho {', '.join(i.name for i in instances)} ===")
+
+        for inst in instances:
+            st = EmulatorJobState(instance=inst, phase=f"Chạy {mmor_path.stem}...")
+            self._on_job_state_update(st)
+
+            def _worker(target_inst: MuMuInstance = inst, target_st: EmulatorJobState = st) -> None:
+                try:
+                    player = MmorPlayer(self.mumu)
+
+                    def _on_prog(idx: int, total: int, _s: MmorStep) -> None:
+                        target_st.phase = f"Macro {mmor_path.stem} ({idx}/{total})"
+                        self._on_job_state_update(target_st)
+
+                    res = player.play(
+                        instance=target_inst,
+                        mmor_path=mmor_path,
+                        speed=speed,
+                        stop_check=self._standalone_mmor_stop.is_set,
+                        on_progress=_on_prog,
+                    )
+                    target_st.phase = "XONG Macro" if not self._standalone_mmor_stop.is_set() else "Đã dừng Macro"
+                    target_st.note = res
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] {res}")
+                except MuMuError as exc:
+                    target_st.phase = "LỖI Macro"
+                    target_st.note = str(exc)
+                    self._on_job_state_update(target_st)
+                    self.log(f"[{target_inst.name}] LỖI Macro: {exc}")
+
+            threading.Thread(target=_worker, daemon=True).start()
 
     def _fill_form_only_batch(self) -> None:
         instances = self._get_checked_instances()
@@ -414,6 +528,7 @@ class VBAPHupSMSApp(tk.Tk):
             threading.Thread(target=_worker, daemon=True).start()
 
     def _stop_all_macro(self) -> None:
+        self._standalone_mmor_stop.set()
         if self.runner:
             self.runner.stop_all()
 

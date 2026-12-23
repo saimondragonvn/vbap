@@ -2,6 +2,19 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.3.0] — 2026-12-23 21:05:01
+- **Release**: `v1.3.0 — Tu-dong-xac-minh-qua-man-hinh (2026-12-23)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.2.6`)
+- **Summary**: Tu dong xac minh qua man hinh OTP va chay macro MuMu Operation Recorder (VBAP(1).mmor) song song tung may ao
+- **Diff Stat**: `5 files changed, 264 insertions(+)`
+- **Key Files**:
+- + `mmor_player.py` (added)
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.2.6] — 2026-12-23 20:57:40
 - **Release**: `v1.2.6 — Chon-nam-sinh-2006-chac-chan-2 (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.2.5`)

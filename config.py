@@ -61,6 +61,7 @@ class AppConfig:
     default_fullname: str = ""
     default_dob: str = "13/02/2000"
     default_password: str = ""
+    default_mmor_script: str = "VBAP(1).mmor"
 
     @property
     def masked_api_key(self) -> str:
@@ -87,6 +88,7 @@ def load_config() -> AppConfig:
     default_fullname = os.getenv("VBAP_DEFAULT_FULLNAME", "").strip()
     default_dob = os.getenv("VBAP_DEFAULT_DOB", "13/02/2000").strip()
     default_password = os.getenv("VBAP_DEFAULT_PASSWORD", "").strip()
+    default_mmor_script = os.getenv("MUMU_DEFAULT_MMOR", "VBAP(1).mmor").strip()
     return AppConfig(
         api_key=api_key,
         base_url=base_url,
@@ -96,4 +98,5 @@ def load_config() -> AppConfig:
         default_fullname=default_fullname,
         default_dob=default_dob,
         default_password=default_password,
+        default_mmor_script=default_mmor_script,
     )

@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import sys
 
+from pathlib import Path
+
 from config import load_config
 from hupsms_client import HupSMSClient, HupSMSError
 from macro_runner import MacroOptions, MultiMuMuMacroRunner
+from mmor_player import DEFAULT_MMOR_DIR, MmorPlayer
 from mumu_controller import MuMuController, MuMuError, MuMuInstance
 
 
@@ -32,6 +35,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--password", type=str, default=None, help="Mật khẩu điền vào form (mặc định lấy từ .env)")
     p.add_argument("--wait-otp", action="store_true", help="Chờ lấy mã OTP sau khi mua số")
     p.add_argument("--auto-paste-otp", action="store_true", help="Tự dán mã OTP vào MuMu khi nhận được")
+    p.add_argument("--mmor", type=str, default=None, help="Tên hoặc đường dẫn file macro .mmor (VD: VBAP(1).mmor)")
+    p.add_argument("--mmor-speed", type=float, default=1.0, help="Tốc độ chạy macro .mmor (mặc định: 1.0)")
+    p.add_argument("--no-mmor", action="store_true", help="Không tự chạy macro .mmor sau khi xác nhận OTP")
+    p.add_argument("--run-mmor-only", action="store_true", help="Chỉ chạy file macro .mmor cho các máy ảo đang mở")
     p.add_argument("--cancel", metavar="ORDER_ID", help="Hủy đơn thuê số theo orderId")
     return p
 
@@ -92,10 +99,23 @@ def main() -> int:
                 print(f"[{inst.name}] {note}")
             return 0
 
+        if args.run_mmor_only:
+            targets = select_instances(mumu, args.mumu, all_running=args.macro_all or not args.mumu)
+            mmor_arg = args.mmor or cfg.default_mmor_script
+            mmor_path = Path(mmor_arg) if Path(mmor_arg).exists() else (DEFAULT_MMOR_DIR / mmor_arg)
+            player = MmorPlayer(mumu)
+            for inst in targets:
+                res = player.play(inst, mmor_path, speed=args.mmor_speed)
+                print(f"[{inst.name}] {res}")
+            return 0
+
         if args.buy or args.macro_all:
             if not args.service_id:
                 raise HupSMSError("Vui lòng truyền --service-id (xem bằng --services VBAP)", code="MISSING_SERVICE_ID")
             targets = select_instances(mumu, args.mumu, all_running=args.macro_all)
+            mmor_arg = args.mmor or cfg.default_mmor_script
+            candidate_mmor = Path(mmor_arg) if Path(mmor_arg).exists() else (DEFAULT_MMOR_DIR / mmor_arg)
+            mmor_path = candidate_mmor if (not args.no_mmor and candidate_mmor.exists()) else None
             options = MacroOptions(
                 service_id=args.service_id,
                 network=args.network,
@@ -109,6 +129,9 @@ def main() -> int:
                 auto_click_register=not args.no_auto_register,
                 wait_for_otp=args.wait_otp or args.macro_all,
                 auto_paste_otp=args.auto_paste_otp or args.macro_all,
+                run_mmor_after_otp=mmor_path is not None,
+                mmor_path=mmor_path,
+                mmor_speed=args.mmor_speed,
             )
             runner = MultiMuMuMacroRunner(client, mumu, on_log=print)
             runner.start_batch(targets, options)
