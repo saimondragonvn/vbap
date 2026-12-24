@@ -585,6 +585,59 @@ class TestHupSMSClientFaultTolerance(unittest.TestCase):
         self.assertEqual(res_fail.error_code, "RETRY_RECOVERY_FAILED")
         self.assertEqual(len([p for p, _ in self.router.calls if p == "rent"]), 1)
 
+    # Scenario 16: Default no_number_max_retries=0 waits indefinitely (>10 times!) until stock returns
+    def test_16_out_of_stock_unlimited_waits_past_10_until_stock_returns(self) -> None:
+        oos = {"status": "error", "code": "NO_NUMBER_AVAILABLE", "message": "Kho hết số, vui lòng thử lại sau"}
+        self.router.queue(
+            "rent",
+            *([oos] * 15),
+            {"status": "success", "data": {"orderId": "ord-inf", "phone": "0985555555", "price": 1200, "balance": 101300}},
+        )
+        self.router.queue(
+            "check/ord-inf",
+            {"status": "success", "data": {"orderId": "ord-inf", "phone": "0985555555", "status": "success", "otp": "778899"}},
+        )
+        wait_msgs: list[str] = []
+
+        res = self.client.acquire_otp_with_retry(
+            service_id=180205,
+            max_phone_retries=1,  # Proves unlimited stock waits never burn phone retry budget
+            no_number_wait_seconds=15.0,
+            no_number_max_wait_seconds=60.0,
+            # Default no_number_max_retries=0 -> unlimited!
+            on_state=lambda st, m: wait_msgs.append(m) if st == OtpFlowState.WAITING_STOCK else None,
+            order_logger=self.logger,
+        )
+
+        self.assertTrue(res.success)
+        self.assertEqual(res.otp, "778899")
+        self.assertEqual(len(wait_msgs), 15)
+        self.assertIn("lần 15/∞", wait_msgs[-1])
+        self.assertEqual(max(self.clock.sleeps), 60.0)
+
+    # Scenario 17: Unlimited out-of-stock wait still stops immediately when stop_check triggers
+    def test_17_out_of_stock_unlimited_stops_cleanly_on_stop_check(self) -> None:
+        oos = {"status": "error", "code": "NO_NUMBER_AVAILABLE", "message": "Kho hết số"}
+        self.router.queue("rent", *([oos] * 20))
+        waits = 0
+
+        def _on_state(st: OtpFlowState, _m: str) -> None:
+            nonlocal waits
+            if st == OtpFlowState.WAITING_STOCK:
+                waits += 1
+
+        res = self.client.acquire_otp_with_retry(
+            service_id=180205,
+            no_number_wait_seconds=15.0,
+            no_number_max_retries=0,
+            stop_check=lambda: waits >= 12,
+            on_state=_on_state,
+        )
+
+        self.assertFalse(res.success)
+        self.assertEqual(res.state, OtpFlowState.STOPPED)
+        self.assertEqual(waits, 12)
+
 
 if __name__ == "__main__":
     unittest.main()

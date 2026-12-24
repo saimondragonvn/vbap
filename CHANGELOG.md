@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.17.1] — 2026-12-24 16:42:03
+- **Release**: `v1.17.1 — Remove-10-attempt-out-of-stock-limit (2026-12-24)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.17.0`)
+- **Summary**: Remove 10-attempt out-of-stock limit (default no_number_max_retries=0 polls indefinitely until stock returns or manual stop, with overflow guard, bounded attempt history, and live GUI wait status; 43/43 tests pass)
+- **Diff Stat**: `5 files changed, 72 insertions(+), 10 deletions(-)`
+- **Key Files**:
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `hupsms_client.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `tests/test_hupsms_client.py` (modified)
+
 ## [v1.17.0] — 2026-12-24 16:34:32
 - **Release**: `v1.17.0 — Redesign-desktop-gui-to-high-dpi-pyqt6 (2026-12-24)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.16.2`)

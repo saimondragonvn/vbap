@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-phone-retries", type=int, default=None, help="Số lần đổi số tối đa khi timeout/trùng TK (mặc định từ .env: 5)")
     p.add_argument("--fallback-services", type=str, default=None, help="Danh sách serviceId dự phòng, VD: 34")
     p.add_argument("--no-number-wait", type=float, default=None, help="Giây chờ ban đầu khi kho hết số (mặc định: 15)")
-    p.add_argument("--no-number-retries", type=int, default=None, help="Số vòng chờ tối đa khi kho hết số (mặc định: 10)")
+    p.add_argument("--no-number-retries", type=int, default=None, help="Số vòng chờ tối đa khi kho hết số (mặc định: 0 = chờ vô hạn đến khi có số)")
     p.add_argument("--resend-after", type=float, default=None, help="Giây chờ trước khi bấm 'Gửi lại mã' trên app (mặc định: 65, 0=tắt)")
     p.add_argument("--mmor", type=str, default=None, help="Tên hoặc đường dẫn file macro .mmor (VD: VBAP(1).mmor)")
     p.add_argument("--mmor-speed", type=float, default=1.0, help="Tốc độ chạy macro .mmor (mặc định: 1.0)")

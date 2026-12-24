@@ -69,7 +69,7 @@ class MacroOptions:
     otp_log_path: str = "logs/otp_orders.jsonl"
     no_number_wait_seconds: float = 15.0
     no_number_max_wait_seconds: float = 60.0
-    no_number_max_retries: int = 10
+    no_number_max_retries: int = 0
     timeout_retry_cooldown_seconds: float = 5.0
     otp_resend_after_seconds: float = 65.0
     otp_max_resends: int = 1
@@ -473,7 +473,7 @@ class MultiMuMuMacroRunner:
         def _on_flow_state(flow_state: OtpFlowState, msg: str) -> None:
             phase_labels = {
                 OtpFlowState.RENT_NUMBER: "1. Đang mua số...",
-                OtpFlowState.WAITING_STOCK: "1b. Kho hết số — chờ thử lại...",
+                OtpFlowState.WAITING_STOCK: "1b. Kho hết số — đang chờ số...",
                 OtpFlowState.CHECK_BLACKLIST: "1b. Số trùng blacklist — đổi số...",
                 OtpFlowState.WAIT_OTP: "4. Chờ mã OTP...",
                 OtpFlowState.RESEND_OTP: "4a. Gửi lại mã OTP trên app...",
@@ -485,6 +485,8 @@ class MultiMuMuMacroRunner:
             }
             if flow_state in phase_labels:
                 st.phase = f"{loop_tag}{phase_labels[flow_state]}"
+                if flow_state == OtpFlowState.WAITING_STOCK:
+                    st.note = msg
                 self._emit_state(st)
             if flow_state not in (OtpFlowState.SUBMIT_PHONE, OtpFlowState.SUCCESS):
                 self._emit_log(f"[{inst.name}] {loop_tag}[{flow_state.value}] {msg}")

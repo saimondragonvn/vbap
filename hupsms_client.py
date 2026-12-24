@@ -875,7 +875,7 @@ class HupSMSClient:
         cancel_on_stop: bool = False,
         no_number_wait_seconds: float = 15.0,
         no_number_max_wait_seconds: float = 60.0,
-        no_number_max_retries: int = 10,
+        no_number_max_retries: int = 0,  # <= 0: unlimited wait until stock returns or stop_check triggers
         timeout_retry_cooldown_seconds: float = 5.0,
         otp_resend_after_seconds: float = 0.0,
         otp_max_resends: int = 0,
@@ -937,6 +937,8 @@ class HupSMSClient:
                 detail=detail,
             )
             attempts.append(rec)
+            if len(attempts) > 500:
+                del attempts[:100]
             if order_logger is not None:
                 order_logger.record(rec, api_key=self._api_key)
 
@@ -1061,10 +1063,10 @@ class HupSMSClient:
                         continue
 
                     stock_round_misses = 0
-                    if stock_waits >= max_stock_retries:
+                    if max_stock_retries > 0 and stock_waits >= max_stock_retries:
                         exhaust_msg = (
                             f"Kho hết số trên toàn bộ service {service_chain} "
-                            f"sau {stock_waits} lần chờ (tránh spam tài khoản HupSMS)."
+                            f"sau {stock_waits} lần chờ (đạt giới hạn no_number_max_retries={max_stock_retries})."
                         )
                         _emit_state(OtpFlowState.FAILED, exhaust_msg)
                         return OtpAcquisitionResult(
@@ -1082,10 +1084,15 @@ class HupSMSClient:
                         )
 
                     stock_waits += 1
-                    wait_s = min(max_stock_wait, base_stock_wait * (1.5 ** (stock_waits - 1)))
+                    wait_s = min(max_stock_wait, base_stock_wait * (1.5 ** min(stock_waits - 1, 20)))
+                    limit_label = (
+                        f"{stock_waits}/{max_stock_retries}"
+                        if max_stock_retries > 0
+                        else f"lần {stock_waits}/∞"
+                    )
                     _emit_state(
                         OtpFlowState.WAITING_STOCK,
-                        f"Kho hết số (serviceId={active_sid}) — chờ {wait_s:.0f}s rồi thử lại ({stock_waits}/{max_stock_retries})",
+                        f"Kho hết số (serviceId={active_sid}) — chờ {wait_s:.0f}s rồi thử lại ({limit_label})",
                     )
                     if self._interruptible_sleep(wait_s, stop_check):
                         return _stopped_result()
