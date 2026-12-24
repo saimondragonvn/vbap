@@ -44,7 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--otp-timeout", type=int, default=None, help="Ngưỡng timeout chờ OTP tính bằng giây (mặc định từ .env: 180)")
     p.add_argument("--poll-interval", type=float, default=None, help="Chu kỳ gọi /check tính bằng giây (mặc định từ .env: 4)")
     p.add_argument("--max-phone-retries", type=int, default=None, help="Số lần đổi số tối đa khi timeout/trùng TK (mặc định từ .env: 5)")
-    p.add_argument("--fallback-services", type=str, default=None, help="Danh sách serviceId dự phòng, VD: 180206,180207")
+    p.add_argument("--fallback-services", type=str, default=None, help="Danh sách serviceId dự phòng, VD: 34")
+    p.add_argument("--no-number-wait", type=float, default=None, help="Giây chờ ban đầu khi kho hết số (mặc định: 15)")
+    p.add_argument("--no-number-retries", type=int, default=None, help="Số vòng chờ tối đa khi kho hết số (mặc định: 10)")
+    p.add_argument("--resend-after", type=float, default=None, help="Giây chờ trước khi bấm 'Gửi lại mã' trên app (mặc định: 65, 0=tắt)")
     p.add_argument("--mmor", type=str, default=None, help="Tên hoặc đường dẫn file macro .mmor (VD: VBAP(1).mmor)")
     p.add_argument("--mmor-speed", type=float, default=1.0, help="Tốc độ chạy macro .mmor (mặc định: 1.0)")
     p.add_argument("--no-mmor", action="store_true", help="Không tự chạy macro .mmor sau khi xác nhận OTP")
@@ -231,6 +234,12 @@ def main() -> int:
                 phone_blacklist_path=cfg.phone_blacklist_path,
                 phone_blacklist_ttl_seconds=cfg.phone_blacklist_ttl_seconds,
                 otp_log_path=cfg.otp_log_path,
+                no_number_wait_seconds=args.no_number_wait if args.no_number_wait is not None else cfg.no_number_wait_seconds,
+                no_number_max_wait_seconds=cfg.no_number_max_wait_seconds,
+                no_number_max_retries=args.no_number_retries if args.no_number_retries is not None else cfg.no_number_max_retries,
+                timeout_retry_cooldown_seconds=cfg.timeout_retry_cooldown_seconds,
+                otp_resend_after_seconds=args.resend_after if args.resend_after is not None else cfg.otp_resend_after_seconds,
+                otp_max_resends=cfg.otp_max_resends,
                 loops=max(1, args.loops),
                 infinite_loop=args.infinite,
                 loop_delay_seconds=max(0.0, args.loop_delay),

@@ -48,6 +48,39 @@ TRANSIENT_API_CODES = frozenset(
 
 TERMINAL_ORDER_STATUSES = frozenset({"success", "cancelled", "expired"})
 
+NO_NUMBER_CODES = frozenset(
+    {
+        "NO_NUMBER_AVAILABLE",
+        "OUT_OF_STOCK",
+        "NO_STOCK",
+        "EMPTY_STOCK",
+    }
+)
+
+_NO_NUMBER_MESSAGE_HINTS = (
+    "kho hết số",
+    "kho het so",
+    "hết số",
+    "het so",
+    "không có số",
+    "khong co so",
+    "tạm hết",
+    "tam het",
+    "no number",
+    "out of stock",
+    "no phone",
+)
+
+
+def is_no_number_error(code: str, message: str = "") -> bool:
+    """Detect HupSMS out-of-stock responses across both error codes and localized toast messages."""
+    norm_code = str(code or "").strip().upper()
+    if norm_code in NO_NUMBER_CODES:
+        return True
+    low_msg = str(message or "").lower()
+    return any(hint in low_msg for hint in _NO_NUMBER_MESSAGE_HINTS)
+
+
 _MIN_CANCEL_AGE_HINTS = (
     "chưa đủ thời gian",
     "chua du thoi gian",
@@ -151,6 +184,11 @@ class HupSMSError(RuntimeError):
         return self.code in TRANSIENT_API_CODES or 500 <= self.http_status <= 599 or self.http_status == 429
 
 
+    @property
+    def is_no_number(self) -> bool:
+        return is_no_number_error(self.code, str(self))
+
+
 class PhoneAlreadyRegisteredError(RuntimeError):
     """Raised by submit_phone callback when target system reports the number already exists."""
 
@@ -159,9 +197,11 @@ class OtpFlowState(str, Enum):
     """Finite states for a single OTP acquisition session."""
 
     RENT_NUMBER = "RENT_NUMBER"
+    WAITING_STOCK = "WAITING_STOCK"
     CHECK_BLACKLIST = "CHECK_BLACKLIST"
     SUBMIT_PHONE = "SUBMIT_PHONE"
     WAIT_OTP = "WAIT_OTP"
+    RESEND_OTP = "RESEND_OTP"
     PHONE_ALREADY_EXISTS = "PHONE_ALREADY_EXISTS"
     OTP_TIMEOUT = "OTP_TIMEOUT"
     ORDER_EXPIRED = "ORDER_EXPIRED"
@@ -723,12 +763,19 @@ class HupSMSClient:
         *,
         expiration: int | float | str | None = None,
         final_check_on_timeout: bool = True,
+        resend_after_seconds: float = 0.0,
+        max_resends: int = 0,
+        on_resend: Callable[[int], bool] | None = None,
     ) -> OrderStatus:
-        """Poll /check/{orderId} tracking both monotonic timeout and API data.expiration."""
+        """Poll /check/{orderId} tracking monotonic timeout, API data.expiration, and optional resend."""
         poll_interval = max(0.0, float(poll_interval))
         started_mono = self._monotonic_fn()
         deadline_mono = started_mono + max(0.0, float(max_wait_seconds))
         exp_epoch = parse_expiration_epoch(expiration)
+        resend_interval = max(0.0, float(resend_after_seconds))
+        resend_limit = max(0, int(max_resends)) if (on_resend is not None and resend_interval > 0) else 0
+        resend_count = 0
+        next_resend_at = (started_mono + resend_interval) if resend_limit > 0 else float("inf")
         attempt = 0
         consecutive_transient = 0
         last_status = OrderStatus(
@@ -772,6 +819,21 @@ class HupSMSClient:
                     return last_status
                 continue
 
+            # Trigger free mid-wait OTP resend (e.g. tap 'Gửi lại mã' at 65s) while order is still pending
+            remaining = _remaining_seconds()
+            if (
+                on_resend is not None
+                and resend_count < resend_limit
+                and remaining > poll_interval
+                and self._monotonic_fn() >= next_resend_at
+            ):
+                resend_count += 1
+                next_resend_at = self._monotonic_fn() + resend_interval
+                try:
+                    on_resend(resend_count)
+                except Exception:
+                    pass
+
             remaining = _remaining_seconds()
             if remaining <= 0:
                 if final_check_on_timeout and not (stop_check and stop_check()):
@@ -811,8 +873,16 @@ class HupSMSClient:
         rent_lock: threading.Lock | None = None,
         rent_stagger_seconds: float = 0.0,
         cancel_on_stop: bool = False,
+        no_number_wait_seconds: float = 15.0,
+        no_number_max_wait_seconds: float = 60.0,
+        no_number_max_retries: int = 10,
+        timeout_retry_cooldown_seconds: float = 5.0,
+        otp_resend_after_seconds: float = 0.0,
+        otp_max_resends: int = 0,
+        on_resend_otp: Callable[[RentOrder, int], bool] | None = None,
+        before_rent_retry: Callable[[int, OtpFlowState], None] | None = None,
     ) -> OtpAcquisitionResult:
-        """Execute full OTP acquisition state machine with timeout recovery, blacklist, and fallback."""
+        """Execute full OTP acquisition state machine with stock waits, resend, recovery, and fallback."""
         service_chain: list[int] = [int(service_id)]
         for fid in fallback_service_ids:
             fid_int = int(fid)
@@ -821,10 +891,18 @@ class HupSMSClient:
 
         max_attempts = max(1, int(max_phone_retries))
         switch_threshold = max(1, int(timeout_switch_threshold))
+        base_stock_wait = max(0.0, float(no_number_wait_seconds))
+        max_stock_wait = max(base_stock_wait, float(no_number_max_wait_seconds))
+        max_stock_retries = max(0, int(no_number_max_retries))
+        timeout_cooldown = max(0.0, float(timeout_retry_cooldown_seconds))
+
         service_idx = 0
         consecutive_timeouts = 0
+        stock_waits = 0
+        stock_round_misses = 0
         total_refund = 0
         last_balance: int | None = None
+        last_retry_reason: OtpFlowState | None = None
         attempts: list[OtpAttemptRecord] = []
 
         def _emit_state(state: OtpFlowState, msg: str) -> None:
@@ -862,12 +940,14 @@ class HupSMSClient:
             if order_logger is not None:
                 order_logger.record(rec, api_key=self._api_key)
 
-        def _advance_service(reason: str) -> bool:
+        def _advance_service(reason: str, *, wrap: bool = False) -> bool:
             nonlocal service_idx, consecutive_timeouts
-            if service_idx + 1 >= len(service_chain):
+            if len(service_chain) <= 1:
+                return False
+            if not wrap and service_idx + 1 >= len(service_chain):
                 return False
             old_sid = service_chain[service_idx]
-            service_idx += 1
+            service_idx = (service_idx + 1) % len(service_chain) if wrap else (service_idx + 1)
             consecutive_timeouts = 0
             new_sid = service_chain[service_idx]
             _emit_state(
@@ -876,21 +956,46 @@ class HupSMSClient:
             )
             return True
 
-        for attempt in range(1, max_attempts + 1):
+        def _stopped_result() -> OtpAcquisitionResult:
+            _emit_state(OtpFlowState.STOPPED, "Đã dừng theo yêu cầu")
+            return OtpAcquisitionResult(
+                success=False,
+                state=OtpFlowState.STOPPED,
+                order=None,
+                status=None,
+                otp=None,
+                service_id=service_chain[service_idx],
+                attempts=tuple(attempts),
+                total_refund=total_refund,
+                balance_after=last_balance,
+                message="Đã dừng phiên lấy OTP",
+            )
+
+        attempt = 1
+        while attempt <= max_attempts:
             if stop_check and stop_check():
-                _emit_state(OtpFlowState.STOPPED, "Đã dừng theo yêu cầu")
-                return OtpAcquisitionResult(
-                    success=False,
-                    state=OtpFlowState.STOPPED,
-                    order=None,
-                    status=None,
-                    otp=None,
-                    service_id=service_chain[service_idx],
-                    attempts=tuple(attempts),
-                    total_refund=total_refund,
-                    balance_after=last_balance,
-                    message="Đã dừng phiên lấy OTP",
-                )
+                return _stopped_result()
+
+            # Recover target screen (e.g. Back off OTP screen -> RegisterScreen) BEFORE spending money renting again
+            if last_retry_reason is not None and before_rent_retry is not None:
+                try:
+                    before_rent_retry(attempt, last_retry_reason)
+                except Exception as exc:
+                    _emit_state(OtpFlowState.FAILED, f"Không khôi phục được màn hình trước khi thuê số mới: {exc}")
+                    return OtpAcquisitionResult(
+                        success=False,
+                        state=OtpFlowState.FAILED,
+                        order=None,
+                        status=None,
+                        otp=None,
+                        service_id=service_chain[service_idx],
+                        attempts=tuple(attempts),
+                        total_refund=total_refund,
+                        balance_after=last_balance,
+                        message=str(exc),
+                        error_code="RETRY_RECOVERY_FAILED",
+                    )
+                last_retry_reason = None
 
             active_sid = service_chain[service_idx]
             _emit_state(
@@ -936,7 +1041,9 @@ class HupSMSClient:
                         error_code=exc.code,
                     )
 
-                if exc.code == "NO_NUMBER_AVAILABLE":
+                # Separate anti-spam stock-wait budget so 'Kho hết số' doesn't burn max_phone_retries
+                if exc.is_no_number:
+                    stock_round_misses += 1
                     _record(
                         attempt=attempt,
                         order_id="",
@@ -949,11 +1056,41 @@ class HupSMSClient:
                         cancel_status="not_needed",
                         detail=str(exc),
                     )
-                    switched = _advance_service("NO_NUMBER_AVAILABLE")
-                    if not switched and attempt < max_attempts:
-                        delay = self._compute_backoff(min(attempt - 1, 2))
-                        if self._interruptible_sleep(delay, stop_check):
-                            break
+                    if len(service_chain) > 1 and stock_round_misses < len(service_chain):
+                        _advance_service("Kho hết số", wrap=True)
+                        continue
+
+                    stock_round_misses = 0
+                    if stock_waits >= max_stock_retries:
+                        exhaust_msg = (
+                            f"Kho hết số trên toàn bộ service {service_chain} "
+                            f"sau {stock_waits} lần chờ (tránh spam tài khoản HupSMS)."
+                        )
+                        _emit_state(OtpFlowState.FAILED, exhaust_msg)
+                        return OtpAcquisitionResult(
+                            success=False,
+                            state=OtpFlowState.FAILED,
+                            order=None,
+                            status=None,
+                            otp=None,
+                            service_id=active_sid,
+                            attempts=tuple(attempts),
+                            total_refund=total_refund,
+                            balance_after=last_balance,
+                            message=exhaust_msg,
+                            error_code="NO_NUMBER_AVAILABLE",
+                        )
+
+                    stock_waits += 1
+                    wait_s = min(max_stock_wait, base_stock_wait * (1.5 ** (stock_waits - 1)))
+                    _emit_state(
+                        OtpFlowState.WAITING_STOCK,
+                        f"Kho hết số (serviceId={active_sid}) — chờ {wait_s:.0f}s rồi thử lại ({stock_waits}/{max_stock_retries})",
+                    )
+                    if self._interruptible_sleep(wait_s, stop_check):
+                        return _stopped_result()
+                    if len(service_chain) > 1:
+                        _advance_service("Hết 1 vòng chờ kho", wrap=True)
                     continue
 
                 _record(
@@ -983,8 +1120,11 @@ class HupSMSClient:
                         message=str(exc),
                         error_code=exc.code,
                     )
+                attempt += 1
                 continue
 
+            stock_waits = 0
+            stock_round_misses = 0
             if order.balance is not None:
                 last_balance = order.balance
             if on_rent:
@@ -1012,6 +1152,7 @@ class HupSMSClient:
                     cancel_status=cancel_res.outcome,
                     detail=cancel_res.message,
                 )
+                attempt += 1
                 continue
 
             # Submit phone to target application / registration form
@@ -1076,14 +1217,25 @@ class HupSMSClient:
                         cancel_status=cancel_res.outcome,
                         detail=f"{phone_exists_reason} | {cancel_res.message}",
                     )
+                    last_retry_reason = OtpFlowState.PHONE_ALREADY_EXISTS
+                    attempt += 1
                     continue
 
-            # Poll for OTP tracking both OTP_TIMEOUT_SECONDS and API expiration
+            # Poll for OTP tracking OTP_TIMEOUT_SECONDS, API expiration, and optional free resend
             _emit_state(
                 OtpFlowState.WAIT_OTP,
                 f"Chờ OTP cho {order.phone} (tối đa {int(otp_timeout_seconds)}s, poll {poll_interval_seconds}s)",
             )
             poll_started = self._monotonic_fn()
+
+            def _handle_resend(resend_idx: int) -> bool:
+                assert on_resend_otp is not None
+                _emit_state(
+                    OtpFlowState.RESEND_OTP,
+                    f"Chưa thấy OTP — thử bấm gửi lại mã trên app (lần {resend_idx}/{otp_max_resends})",
+                )
+                return bool(on_resend_otp(order, resend_idx))
+
             try:
                 status = self.wait_for_otp(
                     order_id=order.order_id,
@@ -1093,6 +1245,9 @@ class HupSMSClient:
                     on_poll=on_poll,
                     expiration=order.expiration,
                     final_check_on_timeout=True,
+                    resend_after_seconds=otp_resend_after_seconds,
+                    max_resends=otp_max_resends,
+                    on_resend=_handle_resend if on_resend_otp is not None else None,
                 )
             except HupSMSError as exc:
                 waited = max(0.0, self._monotonic_fn() - poll_started)
@@ -1123,6 +1278,7 @@ class HupSMSClient:
                         message=str(exc),
                         error_code=exc.code,
                     )
+                attempt += 1
                 continue
 
             waited = max(0.0, self._monotonic_fn() - poll_started)
@@ -1210,6 +1366,11 @@ class HupSMSClient:
                 )
                 if consecutive_timeouts >= switch_threshold:
                     _advance_service(f"{consecutive_timeouts} lần hết hạn liên tiếp")
+                last_retry_reason = OtpFlowState.ORDER_EXPIRED
+                attempt += 1
+                if attempt <= max_attempts and timeout_cooldown > 0:
+                    if self._interruptible_sleep(timeout_cooldown, stop_check):
+                        return _stopped_result()
                 continue
 
             if status.status == "cancelled":
@@ -1226,6 +1387,8 @@ class HupSMSClient:
                     cancel_status="cancelled",
                     detail="Order cancelled externally",
                 )
+                last_retry_reason = OtpFlowState.OTP_TIMEOUT
+                attempt += 1
                 continue
 
             # Timeout while still pending -> safe cancel (handles OTP_ALREADY_RECEIVED race!)
@@ -1286,6 +1449,11 @@ class HupSMSClient:
             )
             if consecutive_timeouts >= switch_threshold:
                 _advance_service(f"{consecutive_timeouts} lần timeout liên tiếp")
+            last_retry_reason = OtpFlowState.OTP_TIMEOUT
+            attempt += 1
+            if attempt <= max_attempts and timeout_cooldown > 0:
+                if self._interruptible_sleep(timeout_cooldown, stop_check):
+                    return _stopped_result()
 
         final_msg = f"Đã vượt quá giới hạn {max_attempts} lần thử thuê số mà chưa lấy được OTP."
         _emit_state(OtpFlowState.FAILED, final_msg)

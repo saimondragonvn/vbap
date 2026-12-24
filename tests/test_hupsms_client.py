@@ -451,6 +451,140 @@ class TestHupSMSClientFaultTolerance(unittest.TestCase):
         self.assertEqual(res.total_refund, 3000)
         self.assertEqual(len(res.attempts), 2)
 
+    # Scenario 12: Exact Vietnamese toast 'Kho hết số, vui lòng thử lại sau' switches fallback without burning max_phone_retries
+    def test_12_out_of_stock_vietnamese_toast_switches_fallback(self) -> None:
+        self.router.queue(
+            "rent",
+            {"status": "error", "code": "API_ERROR", "message": "Kho hết số, vui lòng thử lại sau"},
+            {"status": "success", "data": {"orderId": "ord-fb34", "phone": "0981111111", "price": 2800, "balance": 104700}},
+        )
+        self.router.queue(
+            "check/ord-fb34",
+            {"status": "success", "data": {"orderId": "ord-fb34", "phone": "0981111111", "status": "success", "otp": "556677"}},
+        )
+
+        res = self.client.acquire_otp_with_retry(
+            service_id=180205,
+            fallback_service_ids=(34,),
+            max_phone_retries=1,  # Proves out-of-stock did NOT burn attempt #1!
+            no_number_wait_seconds=15.0,
+            no_number_max_retries=5,
+            order_logger=self.logger,
+        )
+
+        self.assertTrue(res.success)
+        self.assertEqual(res.service_id, 34)
+        self.assertEqual(res.otp, "556677")
+        rent_sids = [qs["serviceId"] for p, qs in self.router.calls if p == "rent"]
+        self.assertEqual(rent_sids, ["180205", "34"])
+
+    # Scenario 13: All services out of stock -> polite escalating cooldown (anti-spam) then clean stop
+    def test_13_out_of_stock_polite_cooldown_and_stop(self) -> None:
+        oos = {"status": "error", "code": "NO_NUMBER_AVAILABLE", "message": "Kho hết số, vui lòng thử lại sau"}
+        # 2 services * (1 initial round + 2 waited rounds) = 6 responses
+        self.router.queue("rent", oos, oos, oos, oos, oos, oos)
+        states: list[OtpFlowState] = []
+
+        res = self.client.acquire_otp_with_retry(
+            service_id=180205,
+            fallback_service_ids=(34,),
+            max_phone_retries=5,
+            no_number_wait_seconds=15.0,
+            no_number_max_wait_seconds=60.0,
+            no_number_max_retries=2,
+            on_state=lambda st, _m: states.append(st),
+            order_logger=self.logger,
+        )
+
+        self.assertFalse(res.success)
+        self.assertEqual(res.error_code, "NO_NUMBER_AVAILABLE")
+        self.assertEqual(states.count(OtpFlowState.WAITING_STOCK), 2)
+        self.assertIn(15.0, self.clock.sleeps)
+        self.assertIn(22.5, self.clock.sleeps)
+
+    # Scenario 14: Free mid-wait OTP resend ('Gửi lại mã') fires once at 65s while order is still pending
+    def test_14_mid_wait_resend_otp_triggered_once(self) -> None:
+        self.router.queue(
+            "rent",
+            {"status": "success", "data": {"orderId": "ord-rs", "phone": "0982222222", "price": 2500, "balance": 105000}},
+        )
+        pending = {"status": "success", "data": {"orderId": "ord-rs", "phone": "0982222222", "status": "pending", "otp": None}}
+        # 18 polls * 4s = 72s (poll #18 sees elapsed=68s >= 65s -> triggers resend once!)
+        self.router.queue(
+            "check/ord-rs",
+            *([pending] * 18),
+            {"status": "success", "data": {"orderId": "ord-rs", "phone": "0982222222", "status": "success", "otp": "901234"}},
+        )
+        resends: list[tuple[str, int]] = []
+
+        res = self.client.acquire_otp_with_retry(
+            service_id=180205,
+            otp_timeout_seconds=180,
+            poll_interval_seconds=4,
+            otp_resend_after_seconds=65,
+            otp_max_resends=1,
+            on_resend_otp=lambda o, idx: (resends.append((o.order_id, idx)), True)[1],
+            order_logger=self.logger,
+        )
+
+        self.assertTrue(res.success)
+        self.assertEqual(res.otp, "901234")
+        self.assertEqual(resends, [("ord-rs", 1)])
+        self.assertEqual(res.total_refund, 0)
+
+    # Scenario 15: After 180s timeout, cooldown + before_rent_retry recovery runs BEFORE renting phone #2; abort saves money if recovery fails
+    def test_15_timeout_cooldown_and_before_rent_retry_recovery(self) -> None:
+        self.router.queue(
+            "rent",
+            {"status": "success", "data": {"orderId": "ord-c1", "phone": "0983333331", "price": 2500, "balance": 105000}},
+            {"status": "success", "data": {"orderId": "ord-c2", "phone": "0983333332", "price": 2500, "balance": 105000}},
+        )
+        pending = {"status": "success", "data": {"orderId": "ord-c1", "phone": "0983333331", "status": "pending", "otp": None}}
+        self.router.queue("check/ord-c1", *([pending] * 47))
+        self.router.queue("cancel/ord-c1", {"status": "success", "data": {"refund": 2500}})
+        self.router.queue(
+            "check/ord-c2",
+            {"status": "success", "data": {"orderId": "ord-c2", "phone": "0983333332", "status": "success", "otp": "246810"}},
+        )
+        recover_events: list[tuple[int, OtpFlowState]] = []
+
+        res = self.client.acquire_otp_with_retry(
+            service_id=180205,
+            otp_timeout_seconds=180,
+            poll_interval_seconds=4,
+            timeout_retry_cooldown_seconds=5.0,
+            before_rent_retry=lambda att, reason: recover_events.append((att, reason)),
+            order_logger=self.logger,
+        )
+
+        self.assertTrue(res.success)
+        self.assertEqual(res.otp, "246810")
+        self.assertEqual(recover_events, [(2, OtpFlowState.OTP_TIMEOUT)])
+        self.assertIn(5.0, self.clock.sleeps)
+
+        # Verify failed recovery aborts BEFORE calling /rent a second time (saves balance!)
+        self.router.calls.clear()
+        self.router.queue(
+            "rent",
+            {"status": "success", "data": {"orderId": "ord-fail", "phone": "0984444444", "price": 2500, "balance": 102500}},
+        )
+        self.router.queue("check/ord-fail", {"status": "success", "data": {"orderId": "ord-fail", "phone": "0984444444", "status": "pending", "otp": None}}, {"status": "success", "data": {"orderId": "ord-fail", "phone": "0984444444", "status": "pending", "otp": None}})
+        self.router.queue("cancel/ord-fail", {"status": "success", "data": {"refund": 2500}})
+
+        def _broken_recover(_att: int, _reason: OtpFlowState) -> None:
+            raise RuntimeError("Cannot return to RegisterScreen")
+
+        res_fail = self.client.acquire_otp_with_retry(
+            service_id=180205,
+            otp_timeout_seconds=0,
+            poll_interval_seconds=4,
+            timeout_retry_cooldown_seconds=0.0,
+            before_rent_retry=_broken_recover,
+        )
+        self.assertFalse(res_fail.success)
+        self.assertEqual(res_fail.error_code, "RETRY_RECOVERY_FAILED")
+        self.assertEqual(len([p for p, _ in self.router.calls if p == "rent"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

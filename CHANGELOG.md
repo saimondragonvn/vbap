@@ -2,6 +2,20 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.15.0] — 2026-12-24 12:56:19
+- **Release**: `v1.15.0 — Upgrade-out-of-stock-handling-kho-het (2026-12-24)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.14.1`)
+- **Summary**: Upgrade out-of-stock handling ('Kho het so' detection + anti-spam WAITING_STOCK cooldown + fallback serviceId cycling) and 3-min OTP timeout recovery (free mid-wait 'Gui lai ma' resend at 65s + auto Back to RegisterScreen before renting next phone + cooldown), 22 unit tests pass
+- **Diff Stat**: `7 files changed, 494 insertions(+), 28 deletions(-)`
+- **Key Files**:
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `hupsms_client.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `tests/test_hupsms_client.py` (modified)
+
 ## [v1.14.1] — 2026-12-24 12:50:37
 - **Release**: `v1.14.1 — Split-chained-adb-shell-input-in-fill (2026-12-24)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.14.0`)

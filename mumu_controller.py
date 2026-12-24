@@ -1266,6 +1266,105 @@ class MuMuController:
         # Fallback for plain ASCII
         self._adb(["shell", "input", "text", self._escape_adb_text(text)], serial=instance.serial)
 
+    def tap_resend_otp_if_available(self, instance: MuMuInstance) -> bool:
+        """
+        Try tapping 'Gửi lại mã' / 'Gửi lại OTP' on VBAP's OTP verification screen when enabled.
+        Returns True if the resend button was found and tapped.
+        """
+        try:
+            res = self.ui.click_element(
+                instance,
+                [
+                    {"descriptionContains": "Gửi lại mã", "clickable": True, "enabled": True},
+                    {"textContains": "Gửi lại mã", "enabled": True},
+                    {"descriptionContains": "Gửi lại OTP", "clickable": True, "enabled": True},
+                    {"textContains": "Gửi lại OTP", "enabled": True},
+                ],
+                timeout=1.0,
+                retries=1,
+                allow_ratio_fallback=False,
+                capture_on_error=False,
+            )
+            return bool(res.ok)
+        except Exception:
+            return False
+
+    def ensure_register_screen_for_retry(
+        self,
+        instance: MuMuInstance,
+        fullname: str = "",
+        dob: str = "",
+        password: str = "",
+    ) -> None:
+        """
+        Navigate cleanly back from the OTP countdown screen to RegisterScreen BEFORE renting
+        a replacement number (prevents paying for a second number while stuck on VerifyOtp).
+        Re-fills any cleared profile fields when returning.
+        """
+        self.connect(instance)
+        serial = instance.serial
+        for _ in range(4):
+            focus = self.get_current_focus(serial)
+            on_otp = False
+            try:
+                xml_text = self.dump_ui_xml(serial, timeout=4, retries=1, compressed=True)
+                low_xml = xml_text.lower()
+                has_phone = "register-phone" in low_xml
+                on_otp = (
+                    "otp-input-container" in low_xml
+                    or "nhập mã xác minh" in low_xml
+                    or "gửi lại mã" in low_xml
+                )
+                if has_phone and not on_otp:
+                    # Re-fill only if fields were wiped when backing out of OTP screen
+                    if fullname or dob or password:
+                        fn_info = self._find_node_by_resource_id(xml_text, "register-fullname")
+                        dob_info = self._find_node_by_resource_id(xml_text, "register-dob")
+                        need_refill = False
+                        if fullname and fn_info and fn_info[1].strip().lower() in ("", "nhập họ và tên"):
+                            need_refill = True
+                        if dob and dob_info and not re.match(r"^\d{1,2}/\d{1,2}/\d{4}$", dob_info[1].strip()):
+                            need_refill = True
+                        if need_refill:
+                            self.fill_register_profile(instance, fullname=fullname, dob=dob, password=password)
+                    return
+            except MuMuError:
+                pass
+
+            if on_otp or (focus and ("VerifyOtp" in focus or "RegisterScreen" in focus)):
+                # Prefer top-left Back icon inside UI; fall back to keyevent 4
+                try:
+                    w, h = self.get_screen_size(serial)
+                    dev = self.get_u2_device(serial)
+                    if dev is not None:
+                        xml_full = self.dump_ui_xml(serial, timeout=4, retries=1, compressed=False)
+                        root = self._parse_xml_root(xml_full)
+                        back_pt: tuple[int, int] | None = None
+                        if root is not None:
+                            for node in root.iter("node"):
+                                if node.attrib.get("clickable") != "true":
+                                    continue
+                                rect = self._parse_rect(node.attrib.get("bounds", ""))
+                                if not rect:
+                                    continue
+                                cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+                                if cx <= int(round(w * 0.22)) and cy <= int(round(h * 0.14)):
+                                    back_pt = (cx, cy)
+                                    break
+                        if back_pt is not None:
+                            self.adb_tap(serial, back_pt[0], back_pt[1])
+                        else:
+                            self._adb(["shell", "input", "keyevent", "4"], serial=serial, timeout=6)
+                    else:
+                        self._adb(["shell", "input", "keyevent", "4"], serial=serial, timeout=6)
+                except MuMuError:
+                    self._adb(["shell", "input", "keyevent", "4"], serial=serial, timeout=6)
+                time.sleep(0.6)
+                continue
+            time.sleep(0.4)
+
+        raise MuMuError("Không quay lại được màn hình Đăng ký (register-phone) để thử số mới — hủy thuê số tránh tốn tiền.")
+
     def check_phone_already_registered(
         self,
         instance: MuMuInstance,

@@ -112,6 +112,13 @@ class AppConfig:
     phone_blacklist_path: str = "data/used_phones.json"
     phone_blacklist_ttl_seconds: int = 604800
     otp_log_path: str = "logs/otp_orders.jsonl"
+    no_number_wait_seconds: float = 15.0
+    no_number_max_wait_seconds: float = 60.0
+    no_number_max_retries: int = 10
+    timeout_retry_cooldown_seconds: float = 5.0
+    otp_resend_after_seconds: float = 65.0
+    otp_max_resends: int = 1
+    max_fallback_price: int = 0
 
     @property
     def masked_api_key(self) -> str:
@@ -151,6 +158,13 @@ def load_config() -> AppConfig:
     phone_blacklist_path = os.getenv("PHONE_BLACKLIST_PATH", "data/used_phones.json").strip() or "data/used_phones.json"
     phone_blacklist_ttl_seconds = _parse_int_env("PHONE_BLACKLIST_TTL_SECONDS", 604800, minimum=0)
     otp_log_path = os.getenv("OTP_LOG_PATH", "logs/otp_orders.jsonl").strip() or "logs/otp_orders.jsonl"
+    no_number_wait_seconds = _parse_float_env("NO_NUMBER_WAIT_SECONDS", 15.0, minimum=1.0)
+    no_number_max_wait_seconds = _parse_float_env("NO_NUMBER_MAX_WAIT_SECONDS", 60.0, minimum=no_number_wait_seconds)
+    no_number_max_retries = _parse_int_env("NO_NUMBER_MAX_RETRIES", 10, minimum=0)
+    timeout_retry_cooldown_seconds = _parse_float_env("TIMEOUT_RETRY_COOLDOWN_SECONDS", 5.0, minimum=0.0)
+    otp_resend_after_seconds = _parse_float_env("OTP_RESEND_AFTER_SECONDS", 65.0, minimum=0.0)
+    otp_max_resends = _parse_int_env("OTP_MAX_RESENDS", 1, minimum=0)
+    max_fallback_price = _parse_int_env("MAX_FALLBACK_PRICE", 0, minimum=0)
     return AppConfig(
         api_key=api_key,
         base_url=base_url,
@@ -173,4 +187,11 @@ def load_config() -> AppConfig:
         phone_blacklist_path=phone_blacklist_path,
         phone_blacklist_ttl_seconds=phone_blacklist_ttl_seconds,
         otp_log_path=otp_log_path,
+        no_number_wait_seconds=no_number_wait_seconds,
+        no_number_max_wait_seconds=no_number_max_wait_seconds,
+        no_number_max_retries=no_number_max_retries,
+        timeout_retry_cooldown_seconds=timeout_retry_cooldown_seconds,
+        otp_resend_after_seconds=otp_resend_after_seconds,
+        otp_max_resends=otp_max_resends,
+        max_fallback_price=max_fallback_price,
     )

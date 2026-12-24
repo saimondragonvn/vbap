@@ -67,6 +67,12 @@ class MacroOptions:
     phone_blacklist_path: str = "data/used_phones.json"
     phone_blacklist_ttl_seconds: float = 604800.0
     otp_log_path: str = "logs/otp_orders.jsonl"
+    no_number_wait_seconds: float = 15.0
+    no_number_max_wait_seconds: float = 60.0
+    no_number_max_retries: int = 10
+    timeout_retry_cooldown_seconds: float = 5.0
+    otp_resend_after_seconds: float = 65.0
+    otp_max_resends: int = 1
     check_phone_exists_after_submit: bool = True
     rent_stagger_seconds: float = 0.35
     instance_stagger_seconds: float = 0.5
@@ -426,10 +432,12 @@ class MultiMuMuMacroRunner:
         def _on_flow_state(flow_state: OtpFlowState, msg: str) -> None:
             phase_labels = {
                 OtpFlowState.RENT_NUMBER: "1. Đang mua số...",
+                OtpFlowState.WAITING_STOCK: "1b. Kho hết số — chờ thử lại...",
                 OtpFlowState.CHECK_BLACKLIST: "1b. Số trùng blacklist — đổi số...",
                 OtpFlowState.WAIT_OTP: "4. Chờ mã OTP...",
+                OtpFlowState.RESEND_OTP: "4a. Gửi lại mã OTP trên app...",
                 OtpFlowState.PHONE_ALREADY_EXISTS: "3b. SĐT đã có TK — hủy & đổi số...",
-                OtpFlowState.OTP_TIMEOUT: "4b. Timeout OTP — hủy & đổi số...",
+                OtpFlowState.OTP_TIMEOUT: "4b. Timeout OTP 3p — hủy & đổi số...",
                 OtpFlowState.ORDER_EXPIRED: "4b. Đơn hết hạn — đổi số...",
                 OtpFlowState.CANCEL_ORDER: "4c. Đang hủy đơn hoàn tiền...",
                 OtpFlowState.SWITCH_SERVICE: "1c. Chuyển service dự phòng...",
@@ -444,6 +452,19 @@ class MultiMuMuMacroRunner:
             if order_st.status == "pending":
                 st.phase = f"{loop_tag}4. Chờ OTP (lần {attempt})..."
                 self._emit_state(st)
+
+        def _before_rent_retry(_attempt: int, reason: OtpFlowState) -> None:
+            st.phase = f"{loop_tag}1a. Quay lại form đăng ký ({reason.value})..."
+            self._emit_state(st)
+            self.mumu.ensure_register_screen_for_retry(
+                inst,
+                fullname=options.fullname if options.auto_fill_form else "",
+                dob=options.dob if options.auto_fill_form else "",
+                password=options.password if options.auto_fill_form else "",
+            )
+
+        def _on_resend_otp(_order: RentOrder, _resend_idx: int) -> bool:
+            return self.mumu.tap_resend_otp_if_available(inst)
 
         otp_result = self.client.acquire_otp_with_retry(
             service_id=options.service_id,
@@ -465,6 +486,14 @@ class MultiMuMuMacroRunner:
             rent_lock=self._rent_lock,
             rent_stagger_seconds=options.rent_stagger_seconds,
             cancel_on_stop=False,
+            no_number_wait_seconds=options.no_number_wait_seconds,
+            no_number_max_wait_seconds=options.no_number_max_wait_seconds,
+            no_number_max_retries=options.no_number_max_retries,
+            timeout_retry_cooldown_seconds=options.timeout_retry_cooldown_seconds,
+            otp_resend_after_seconds=options.otp_resend_after_seconds,
+            otp_max_resends=options.otp_max_resends,
+            on_resend_otp=_on_resend_otp,
+            before_rent_retry=_before_rent_retry,
         )
 
         if otp_result.balance_after is not None:
