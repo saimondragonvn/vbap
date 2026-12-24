@@ -877,7 +877,7 @@ class VBAPHupSMSApp(tk.Tk):
 
         def _worker() -> None:
             try:
-                note = self.mumu.paste_text(st.instance, phone_text, mode=mode, field_type="phone", bring_to_front=True)
+                note = self.mumu.paste_text(st.instance, phone_text, mode=mode, field_type="phone", bring_to_front=False)
                 self.log(f"[{st.instance.name}] Dán lại SĐT [{phone_text}] — {note}")
             except MuMuError as exc:
                 self.log(f"[{st.instance.name}] LỖI dán lại SĐT: {exc}")
@@ -899,7 +899,7 @@ class VBAPHupSMSApp(tk.Tk):
                     mode=mode,
                     field_type="otp",
                     clear_first=False,
-                    bring_to_front=True,
+                    bring_to_front=False,
                 )
                 self.log(f"[{st.instance.name}] Dán OTP [{st.otp}] — {note}")
             except MuMuError as exc:

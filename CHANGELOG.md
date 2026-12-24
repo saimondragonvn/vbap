@@ -2,6 +2,21 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.16.0] — 2026-12-24 13:05:16
+- **Release**: `v1.16.0 — Add-2-layer-fault-tolerant-architecture-ui (2026-12-24)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.15.0`)
+- **Summary**: Add 2-layer fault-tolerant architecture: ui_driver.py (detect_current_screen, Tier-4 per-device/step artifacts), recovery_runner.py + config/recovery.json (CheckpointStore + 4-tier Recovery + Idempotency guards), remove all remaining pixel thresholds and dead helpers, default bring_to_front=False, 29 unit tests pass and live-verified minimized on vbap1
+- **Diff Stat**: `4 files changed, 197 insertions(+), 99 deletions(-)`
+- **Key Files**:
+- + `config/recovery.json` (added)
+- + `recovery_runner.py` (added)
+- + `tests/test_recovery_runner.py` (added)
+- + `ui_driver.py` (added)
+- ~ `config/selectors.json` (modified)
+- ~ `gui.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.15.0] — 2026-12-24 12:56:19
 - **Release**: `v1.15.0 — Upgrade-out-of-stock-handling-kho-het (2026-12-24)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.14.1`)

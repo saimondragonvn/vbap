@@ -348,6 +348,18 @@
       "newsfeed_scroll_top": [0.5, 0.28, 0.5, 0.85],
       "user_post_scroll": [0.5, 0.8, 0.5, 0.2875],
       "settings_logout_scroll": [0.5, 0.8625, 0.5, 0.1375]
+    },
+    "thresholds": {
+      "label_to_phone_edit_dy_ratio": 0.1375,
+      "label_to_otp_edit_dy_ratio": 0.325,
+      "otp_row_bucket_ratio": 0.025,
+      "dob_edge_margin_ratio": 0.0222,
+      "dob_icon_offset_ratio": 0.0356,
+      "dob_outer_fallback_ratio": 0.0711,
+      "dob_row_max_h_ratio": 0.1125,
+      "edit_label_dy_ratio": 0.15,
+      "picker_header_max_y_ratio": 0.1625,
+      "picker_option_min_y_ratio": 0.1875
     }
   }
 }

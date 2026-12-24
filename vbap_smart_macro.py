@@ -80,7 +80,7 @@ def _find_node_by_labels(
     exact: bool = True,
     require_clickable: bool = False,
     min_y: int = 0,
-    max_y: int = 2000,
+    max_y: int | None = None,
     prefer_bottom: bool = False,
 ) -> tuple[tuple[int, int], str, dict[str, str]] | None:
     root = _parse_xml(xml_text)
@@ -99,7 +99,7 @@ def _find_node_by_labels(
         if not rect:
             continue
         cx, cy = _center(rect)
-        if not (min_y <= cy <= max_y):
+        if cy < min_y or (max_y is not None and cy > max_y):
             continue
 
         txt = (node.attrib.get("text") or "").strip()
@@ -179,8 +179,12 @@ def _find_edit_below_label(
     vhint = value_hint.strip().lower()
     label_y: int | None = None
     edits: list[tuple[tuple[int, int], str]] = []
+    max_h = 0
 
     for node in root.iter("node"):
+        r_all = _parse_rect(node.attrib.get("bounds", ""))
+        if r_all and r_all[3] > max_h:
+            max_h = r_all[3]
         cls = node.attrib.get("class", "")
         txt = (node.attrib.get("text") or "").strip()
         if "TextView" in cls and txt.lower().startswith(prefix):
@@ -197,7 +201,8 @@ def _find_edit_below_label(
             if hint in e[1].lower():
                 return e
     if label_y is not None:
-        candidates = [e for e in edits if 0 < (e[0][1] - label_y) <= 240]
+        max_dy = max(120, int(round(max_h * 0.15))) if max_h > 0 else 240
+        candidates = [e for e in edits if 0 < (e[0][1] - label_y) <= max_dy]
         if candidates:
             candidates.sort(key=lambda e: e[0][1] - label_y)
             return candidates[0]
@@ -208,7 +213,7 @@ def _find_edit_below_label(
     return None
 
 
-def _find_edit_box(xml_text: str, *, min_y: int = 0, max_y: int = 2000) -> tuple[int, int] | None:
+def _find_edit_box(xml_text: str, *, min_y: int = 0, max_y: int | None = None) -> tuple[int, int] | None:
     """Find the largest enabled EditText inside [min_y, max_y] (used for composer content box)."""
     root = _parse_xml(xml_text)
     if root is None:
@@ -223,7 +228,7 @@ def _find_edit_box(xml_text: str, *, min_y: int = 0, max_y: int = 2000) -> tuple
         if not rect:
             continue
         cx, cy = _center(rect)
-        if min_y <= cy <= max_y:
+        if cy >= min_y and (max_y is None or cy <= max_y):
             area = (rect[2] - rect[0]) * (rect[3] - rect[1])
             candidates.append((area, (cx, cy)))
     if not candidates:
@@ -637,7 +642,7 @@ class VBAPSmartMacro:
         require_clickable: bool = False,
         exact: bool = True,
         min_y: int = 0,
-        max_y: int = 2000,
+        max_y: int | None = None,
         stop_check: Callable[[], bool] | None = None,
     ) -> tuple[tuple[int, int], str, str] | None:
         deadline = time.monotonic() + timeout
@@ -851,6 +856,10 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
     ) -> str:
         serial = inst.serial
+        _w_scr, h_scr = self.mumu.get_screen_size(serial)
+        th_cfg = self.ui.selectors.region("thresholds")
+        header_max_y = int(round(h_scr * float(th_cfg.get("picker_header_max_y_ratio", 0.1625))))
+        option_min_y = int(round(h_scr * float(th_cfg.get("picker_option_min_y_ratio", 0.1875))))
         for attempt in range(2):
             cur_xml = xml_screen if attempt == 0 else self._safe_dump(serial)
             field = _find_edit_below_label(
@@ -865,8 +874,8 @@ class VBAPSmartMacro:
             if cur_val.strip().lower() == target_value.strip().lower():
                 return f"{field_label} đã đúng ({cur_val})"
 
-            # Only treat picker modal as open when the modal HEADER sits at top (max_y=260, not EditText placeholder!)
-            modal_title_hit = _find_node_by_labels(cur_xml, (modal_title,), exact=False, max_y=260)
+            # Only treat picker modal as open when modal HEADER sits in top ratio band
+            modal_title_hit = _find_node_by_labels(cur_xml, (modal_title,), exact=False, max_y=header_max_y)
             if modal_title_hit and "design_bottom_sheet" in cur_xml:
                 modal_xml = cur_xml
             else:
@@ -876,28 +885,28 @@ class VBAPSmartMacro:
                     (modal_title,),
                     timeout=7.0,
                     exact=False,
-                    max_y=260,
+                    max_y=header_max_y,
                     stop_check=stop_check,
                 )
                 if not title_hit:
                     if attempt == 0:
-                        time.sleep(0.4)
+                        time.sleep(0.35)
                         continue
                     raise MuMuError(f"Không mở được danh sách '{modal_title}'.")
                 modal_xml = title_hit[2]
 
-            # Wait briefly for async API items inside picker modal to populate (u2 reads in ~0.1s!)
+            # Wait briefly for async API items inside picker modal to populate
             opt = _find_node_by_labels(
                 modal_xml,
                 (target_value,),
                 exact=True,
                 require_clickable=True,
-                min_y=300,
+                min_y=option_min_y,
             ) or _find_node_by_labels(
                 modal_xml,
                 (target_value,),
                 exact=True,
-                min_y=300,
+                min_y=option_min_y,
             )
             if not opt:
                 wait_hit = self._wait_for_label(
@@ -905,7 +914,7 @@ class VBAPSmartMacro:
                     (target_value,),
                     timeout=3.5,
                     exact=True,
-                    min_y=300,
+                    min_y=option_min_y,
                     stop_check=stop_check,
                 )
                 if wait_hit:
@@ -917,16 +926,15 @@ class VBAPSmartMacro:
                 search_pt = _find_search_input(modal_xml)
                 if search_pt:
                     self.mumu.adb_tap(serial, search_pt[0], search_pt[1])
-                    time.sleep(0.25)
+                    time.sleep(0.22)
                     self.mumu.input_unicode_text(inst, target_value)
-                    time.sleep(0.7)
                     # NEVER call hide_keyboard_if_shown inside a VBAP bottom sheet — ESC/BACK dismisses the modal!
                     opt_hit = self._wait_for_label(
                         serial,
                         (target_value,),
                         timeout=5.0,
                         exact=False,
-                        min_y=300,
+                        min_y=option_min_y,
                         stop_check=stop_check,
                     )
                     if opt_hit:
@@ -1086,7 +1094,7 @@ class VBAPSmartMacro:
                 continue
             if act == "ProfileScreen":
                 self._tap_bottom_tab(serial, "home")
-                time.sleep(1.0)
+                self.ui.wait_screen_ready(serial, ("NewsfeedScreen",), timeout=2.5, stop_check=stop_check)
                 continue
             if not self._dismiss_popups(serial):
                 time.sleep(0.6)
@@ -1525,9 +1533,13 @@ class VBAPSmartMacro:
                     suffix = f" (app mới cộng {avail_balance or tier}/{desired_amount} bắp)" if tier != desired_amount else ""
                     return f"Đã thả {tier} bắp cho '{target}'{suffix}"
 
-                # Likely backend lag crediting corn -> wait briefly and retry
+                # Likely backend lag crediting corn -> wait briefly (interruptible) and retry
                 if att == 0 and attempts > 1:
-                    time.sleep(2.2)
+                    end_wait = time.monotonic() + 1.5
+                    while time.monotonic() < end_wait:
+                        if stop_check and stop_check():
+                            return "Đã dừng trước khi thả bắp"
+                        time.sleep(0.25)
 
         return (
             f"Chưa đủ bắp để tặng (hiện có {avail_balance if avail_balance is not None else '?'}/{desired_amount}) "
@@ -1667,68 +1679,124 @@ class VBAPSmartMacro:
         cfg: SmartMacroConfig,
         stop_check: Callable[[], bool] | None = None,
         on_step: Callable[[str], None] | None = None,
+        *,
+        resume_checkpoints: bool = False,
+        reset_on_success: bool = True,
     ) -> str:
         """
-        Execute unified 6-phase VBAP Smart Macro:
-        1) Set display name (UpdateDisplayNameScreen) + 'Tiếp tục' + skip 'Hoàn thiện hồ sơ' ('Bỏ qua')
-        2) Change Avatar
-        3) Company & Location + 'Lưu' + dismiss 'Chúc mừng!' task popup (gray button)
-        4) Post poem + photo #N + dismiss 'Chúc mừng!' task popup (gray button)
-        5) Search target user & drop N corn on newest post
-        6) Logout -> Vào làng -> Tạo tài khoản (RegisterScreen)
+        Execute unified 6-phase VBAP Smart Macro under Checkpoint persistence & 4-tier Recovery:
+        STEP_1_DISPLAY_NAME_DONE -> STEP_2_AVATAR_DONE -> STEP_3_PROFILE_EDIT_DONE ->
+        STEP_4_POST_DONE (sensitive) -> STEP_5_CORN_DONE (sensitive) -> STEP_6_LOGOUT_DONE.
         """
+        from recovery_runner import RecoveryConfig, RecoveryRunner, StepSpec
+
         self.mumu.connect(inst)
-        results: list[str] = []
+        serial = inst.serial
+        rec_cfg = RecoveryConfig.load()
+        runner = RecoveryRunner(self.ui, config=rec_cfg)
+        self._last_post_snippet = (cfg.post_text or "").strip().splitlines()[0][:24] if (cfg.post_text or "").strip() else ""
 
-        try:
+        def _is_display_name_done() -> bool:
+            scr = self.ui.detect_current_screen(serial)
+            return scr in ("NEWSFEED", "PROFILE")
+
+        def _is_post_done() -> bool:
+            scr = self.ui.detect_current_screen(serial)
+            if scr == "POPUP_TASK_COMPLETE":
+                xml = self.mumu.dump_ui_xml(serial, timeout=3, retries=1, compressed=True)
+                if "đăng bài" in xml.lower():
+                    self.dismiss_overlay_popups(serial, max_wait=1.5, stop_check=stop_check)
+                    return True
+            return False
+
+        def _is_logout_done() -> bool:
+            return self.ui.detect_current_screen(serial, read_xml=False) == "REGISTER"
+
+        steps: list[StepSpec] = [
+            StepSpec(
+                name="STEP_1_DISPLAY_NAME_DONE",
+                action_fn=lambda: self.complete_display_name_onboarding(inst, cfg, stop_check=stop_check),
+                expected_screens=("UPDATE_DISPLAY_NAME", "NEWSFEED", "PROFILE", "POPUP_COMPLETE_PROFILE"),
+                prev_screens=("REGISTER", "OTP_VERIFY"),
+                is_done_check=_is_display_name_done,
+            )
+        ]
+
+        if cfg.change_avatar:
+            steps.append(
+                StepSpec(
+                    name="STEP_2_AVATAR_DONE",
+                    action_fn=lambda: self.change_avatar(inst, cfg, stop_check=stop_check),
+                    expected_screens=("PROFILE", "GALLERY_SHEET", "CAMERA_CROP"),
+                    prev_screens=("NEWSFEED", "UPDATE_DISPLAY_NAME", "POPUP_COMPLETE_PROFILE"),
+                    prev_step_name="STEP_1_DISPLAY_NAME_DONE",
+                )
+            )
+
+        if cfg.company.strip() or cfg.location.strip():
+            steps.append(
+                StepSpec(
+                    name="STEP_3_PROFILE_EDIT_DONE",
+                    action_fn=lambda: self.update_company_and_location(inst, cfg, stop_check=stop_check),
+                    expected_screens=("EDIT_PROFILE", "PROFILE_SETTINGS", "PROFILE", "POPUP_TASK_COMPLETE"),
+                    prev_screens=("PROFILE",),
+                )
+            )
+
+        if cfg.create_post and cfg.post_text.strip():
+            steps.append(
+                StepSpec(
+                    name="STEP_4_POST_DONE",
+                    action_fn=lambda: self.create_post(inst, cfg, stop_check=stop_check),
+                    expected_screens=("NEWSFEED", "COMPOSER_NEW_POST", "GALLERY_SHEET", "POPUP_TASK_COMPLETE"),
+                    prev_screens=("PROFILE", "PROFILE_SETTINGS", "EDIT_PROFILE"),
+                    is_done_check=_is_post_done,
+                    sensitive=True,
+                )
+            )
+
+        if cfg.drop_corn and cfg.target_user.strip():
+            steps.append(
+                StepSpec(
+                    name="STEP_5_CORN_DONE",
+                    action_fn=lambda: self.drop_corn_on_user(inst, cfg, stop_check=stop_check),
+                    expected_screens=("USER_PROFILE", "SEARCH", "NEWSFEED", "PROFILE"),
+                    prev_screens=("NEWSFEED",),
+                    sensitive=True,
+                )
+            )
+
+        if cfg.logout_and_recreate:
+            steps.append(
+                StepSpec(
+                    name="STEP_6_LOGOUT_DONE",
+                    action_fn=lambda: self.logout_and_open_register(inst, stop_check=stop_check),
+                    expected_screens=("REGISTER", "LOGIN", "ONBOARDING", "PROFILE_SETTINGS", "POPUP_LOGOUT_CONFIRM"),
+                    prev_screens=("USER_PROFILE", "SEARCH", "NEWSFEED", "PROFILE"),
+                    is_done_check=_is_logout_done,
+                )
+            )
+
+        def _on_log(msg: str) -> None:
             if on_step:
-                on_step("Smart Macro [1/6]: Đặt tên & bỏ qua menu hồ sơ...")
-            results.append(self.complete_display_name_onboarding(inst, cfg, stop_check=stop_check))
+                on_step(msg)
 
-            if stop_check and stop_check():
-                return "Đã dừng Smart Macro"
+        run_res = runner.run_steps(
+            inst,
+            steps,
+            device_id=inst.name,
+            resume=resume_checkpoints,
+            reset_on_success=reset_on_success,
+            stop_check=stop_check,
+            on_log=_on_log,
+        )
 
-            if cfg.change_avatar:
-                if on_step:
-                    on_step("Smart Macro [2/6]: Đang đổi ảnh đại diện...")
-                results.append(self.change_avatar(inst, cfg, stop_check=stop_check))
+        if run_res.stopped:
+            return "Đã dừng Smart Macro"
+        if not run_res.ok:
+            art_dir = (run_res.error_artifacts or {}).get("dir", "")
+            suffix = f" (Artifacts: {art_dir})" if art_dir else ""
+            raise MuMuError(f"Lỗi tại {run_res.failed_step}: {run_res.error_message}{suffix}")
 
-            if stop_check and stop_check():
-                return "Đã dừng Smart Macro"
-
-            if cfg.company.strip() or cfg.location.strip():
-                if on_step:
-                    on_step("Smart Macro [3/6]: Chọn doanh nghiệp, địa điểm & Lưu...")
-                results.append(self.update_company_and_location(inst, cfg, stop_check=stop_check))
-
-            if stop_check and stop_check():
-                return "Đã dừng Smart Macro"
-
-            if cfg.create_post and cfg.post_text.strip():
-                if on_step:
-                    on_step(f"Smart Macro [4/6]: Đăng bài + ảnh #{cfg.post_image_number}...")
-                results.append(self.create_post(inst, cfg, stop_check=stop_check))
-
-            if stop_check and stop_check():
-                return "Đã dừng Smart Macro"
-
-            if cfg.drop_corn and cfg.target_user.strip():
-                if on_step:
-                    on_step(f"Smart Macro [5/6]: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
-                results.append(self.drop_corn_on_user(inst, cfg, stop_check=stop_check))
-
-            if stop_check and stop_check():
-                return "Đã dừng Smart Macro"
-
-            if cfg.logout_and_recreate:
-                if on_step:
-                    on_step("Smart Macro [6/6]: Đăng xuất → Vào làng → Tạo tài khoản...")
-                results.append(self.logout_and_open_register(inst, stop_check=stop_check))
-        except MuMuError as exc:
-            # Capture screenshot + XML dump ONLY on failure into logs/errors/
-            artifacts = self.ui.capture_error_artifacts(inst.serial, f"smart_macro_{inst.name}")
-            if artifacts:
-                raise MuMuError(f"{exc} (Đã lưu log lỗi: {', '.join(artifacts.values())})") from exc
-            raise
-
-        return " | ".join(results) if results else "Smart Macro hoàn tất"
+        parts = [run_res.outputs.get(s.name, "") for s in steps if run_res.outputs.get(s.name)]
+        return " | ".join(parts) if parts else "Smart Macro hoàn tất"

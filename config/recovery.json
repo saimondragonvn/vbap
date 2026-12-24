@@ -1,0 +1,64 @@
+{
+  "version": "1.0.0",
+  "defaults": {
+    "max_retries": 3,
+    "step_timeout_seconds": 25.0,
+    "max_back_presses": 4,
+    "popup_retry_delay_seconds": 0.35,
+    "step_retry_delay_seconds": 0.4,
+    "relaunch_on_lost": true,
+    "checkpoint_dir": "data/checkpoints",
+    "error_log_dir": "logs/errors"
+  },
+  "recovery_home_screens": [
+    "NEWSFEED",
+    "PROFILE",
+    "REGISTER"
+  ],
+  "checkpoints": [
+    "STEP_0_REGISTER_FORM_DONE",
+    "STEP_1_DISPLAY_NAME_DONE",
+    "STEP_2_AVATAR_DONE",
+    "STEP_3_PROFILE_EDIT_DONE",
+    "STEP_4_POST_DONE",
+    "STEP_5_CORN_DONE",
+    "STEP_6_LOGOUT_DONE"
+  ],
+  "step_policies": {
+    "STEP_0_REGISTER_FORM_DONE": {
+      "max_retries": 3,
+      "step_timeout_seconds": 25.0,
+      "sensitive": false
+    },
+    "STEP_1_DISPLAY_NAME_DONE": {
+      "max_retries": 3,
+      "step_timeout_seconds": 25.0,
+      "sensitive": false
+    },
+    "STEP_2_AVATAR_DONE": {
+      "max_retries": 3,
+      "step_timeout_seconds": 30.0,
+      "sensitive": false
+    },
+    "STEP_3_PROFILE_EDIT_DONE": {
+      "max_retries": 3,
+      "step_timeout_seconds": 30.0,
+      "sensitive": false
+    },
+    "STEP_4_POST_DONE": {
+      "max_retries": 2,
+      "step_timeout_seconds": 35.0,
+      "sensitive": true
+    },
+    "STEP_5_CORN_DONE": {
+      "max_retries": 2,
+      "step_timeout_seconds": 30.0,
+      "sensitive": true
+    },
+    "STEP_6_LOGOUT_DONE": {
+      "max_retries": 3,
+      "step_timeout_seconds": 25.0,
+      "sensitive": false
+    }
+  }
+}

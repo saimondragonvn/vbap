@@ -160,11 +160,11 @@ class MuMuController:
 
     @property
     def ui(self) -> Any:
-        """Lazily initialized UIActions layer backed by `config/selectors.json`."""
+        """Lazily initialized UIDriver layer (selector-first, screen detection, Tier-4 error logs)."""
         if self._ui_actions is None:
-            from core.ui_actions import UIActions
+            from ui_driver import UIDriver
 
-            self._ui_actions = UIActions(self)
+            self._ui_actions = UIDriver(self)
         return self._ui_actions
 
     def get_u2_device(self, serial: str) -> Any | None:
@@ -556,8 +556,19 @@ class MuMuController:
                 if center and any(kw in text.lower() for kw in keywords):
                     label_nodes.append((text, center))
 
-        # Branch 2: Nearest EditText below a matching TextView label
-        max_label_dy = 520 if field_type == "otp" else 220
+        # Branch 2: Nearest EditText below a matching TextView label (ratios scaled to screen height)
+        th_cfg = self.ui.selectors.region("thresholds")
+        _sw, sh = self._extract_xml_screen_height(xml_text)
+        max_label_dy = int(
+            round(
+                sh
+                * float(
+                    th_cfg.get("label_to_otp_edit_dy_ratio", 0.325)
+                    if field_type == "otp"
+                    else th_cfg.get("label_to_phone_edit_dy_ratio", 0.1375)
+                )
+            )
+        )
         for label_text, (_, ly) in label_nodes:
             best_node: tuple[int, int, int] | None = None
             for node in edit_nodes:
@@ -578,13 +589,14 @@ class MuMuController:
 
         # Branch 4 (OTP screens): First visible enabled EditText (sorted top-left)
         if field_type == "otp" and edit_nodes:
+            row_bucket = max(10, int(round(sh * float(th_cfg.get("otp_row_bucket_ratio", 0.025)))))
             positioned: list[tuple[int, int]] = []
             for node in edit_nodes:
                 center = self._parse_bounds(node.attrib.get("bounds", ""))
                 if center:
                     positioned.append(center)
             if positioned:
-                positioned.sort(key=lambda pt: (pt[1] // 40, pt[0]))
+                positioned.sort(key=lambda pt: (pt[1] // row_bucket, pt[0]))
                 return positioned[0][0], positioned[0][1], "Ô OTP đầu tiên trên màn hình"
 
         return None
@@ -643,7 +655,7 @@ class MuMuController:
         mode: str = "auto",  # "auto" | "direct"
         field_type: str = "phone",  # "phone" | "otp"
         clear_first: bool = True,
-        bring_to_front: bool = True,
+        bring_to_front: bool = False,
         copy_clipboard: bool = True,
     ) -> str:
         """
@@ -820,6 +832,23 @@ class MuMuController:
                 escaped = escaped.replace(ch, f"\\{ch}")
         return escaped
 
+    @staticmethod
+    def _extract_xml_screen_height(xml_text: str) -> tuple[int, int]:
+        """Derive live `(width, height)` from root container bounds inside UI XML."""
+        root = MuMuController._parse_xml_root(xml_text)
+        max_w, max_h = 0, 0
+        if root is not None:
+            for node in root.iter("node"):
+                rect = MuMuController._parse_rect(node.attrib.get("bounds", ""))
+                if rect:
+                    if rect[2] > max_w:
+                        max_w = rect[2]
+                    if rect[3] > max_h:
+                        max_h = rect[3]
+        if max_w > 0 and max_h > 0:
+            return max_w, max_h
+        raise MuMuError("Không xác định được kích thước màn hình từ XML.")
+
     def _find_node_by_resource_id(self, xml_text: str, resource_id: str) -> tuple[tuple[int, int, int, int], str] | None:
         root = self._parse_xml_root(xml_text)
         if root is None:
@@ -832,22 +861,6 @@ class MuMuController:
                 if rect:
                     return rect, (node.attrib.get("text") or "").strip()
         return None
-
-    def _fill_edit_by_resource_id(self, serial: str, xml_text: str, resource_id: str, value: str) -> bool:
-        found = self._find_node_by_resource_id(xml_text, resource_id)
-        if not found:
-            return False
-        (x1, y1, x2, y2), current_text = found
-        if current_text == value:
-            return True
-        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-        self._adb(["shell", "input", "tap", str(cx), str(cy)], serial=serial)
-        time.sleep(0.2)
-        self.clear_focused_input(serial)
-        time.sleep(0.1)
-        self._adb(["shell", "input", "text", self._escape_adb_text(value)], serial=serial)
-        time.sleep(0.15)
-        return True
 
     def _scroll_dob_column(self, serial: str, col_x: int, target_num: int, parser_fn, max_steps: int = 24) -> bool:
         """Scroll a VBAP wheel picker column using live `wm size` ratios until target_num is centered."""
@@ -1079,7 +1092,12 @@ class MuMuController:
                         return f"Ngày sinh OK ({current_dob})"
 
                     # Find exact calendar icon right between register-dob x2 and outer clickable ViewGroup edge
-                    outer_x2 = min(screen_w - 20, x2 + 64)
+                    th_cfg = self.ui.selectors.region("thresholds")
+                    edge_margin = int(round(screen_w * float(th_cfg.get("dob_edge_margin_ratio", 0.0222))))
+                    outer_fb = int(round(screen_w * float(th_cfg.get("dob_outer_fallback_ratio", 0.0711))))
+                    icon_off = int(round(screen_w * float(th_cfg.get("dob_icon_offset_ratio", 0.0356))))
+                    max_row_h = int(round(screen_h * float(th_cfg.get("dob_row_max_h_ratio", 0.1125))))
+                    outer_x2 = min(screen_w - edge_margin, x2 + outer_fb)
                     root = self._parse_xml_root(live_xml)
                     if root is not None:
                         for node in root.iter("node"):
@@ -1091,7 +1109,7 @@ class MuMuController:
                             if not rect:
                                 continue
                             ox1, oy1, ox2, oy2 = rect
-                            if ox1 <= x1 + 4 and oy1 <= y1 + 4 and oy2 >= y2 - 4 and ox2 > x2 + 20 and (oy2 - oy1) <= 180:
+                            if ox1 <= x1 + 4 and oy1 <= y1 + 4 and oy2 >= y2 - 4 and ox2 > x2 + edge_margin and (oy2 - oy1) <= max_row_h:
                                 outer_x2 = ox2
                                 break
                     tap_x = (x2 + outer_x2) // 2
@@ -1101,7 +1119,7 @@ class MuMuController:
                     picker_xml, done_btn = _wait_picker_done(wait_s=3.0)
                     if not done_btn:
                         # Single retry on slight offset left inside calendar icon region
-                        self.adb_tap(serial, min(screen_w - 20, x2 + 32), tap_y)
+                        self.adb_tap(serial, min(screen_w - edge_margin, x2 + icon_off), tap_y)
                         picker_xml, done_btn = _wait_picker_done(wait_s=2.5)
                     if not done_btn:
                         raise MuMuError("Không mở được bảng chọn ngày sinh ('Xong') từ ô register-dob.")
