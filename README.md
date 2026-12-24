@@ -41,10 +41,12 @@ MUMU_DEFAULT_MMOR=VBAP(1).mmor
 
 ## Chạy nhanh
 
-### 1. Giao diện Desktop
-Nhấn đúp `run_tool.bat` hoặc chạy:
+### 1. Giao diện Desktop (VBAP Studio — PyQt6 High-DPI, không hiện cửa sổ Terminal)
+- **Khuyên dùng (0 cửa sổ Terminal):** Nhấn đúp `VBAP Studio.lnk` hoặc `VBAP_Studio.vbs` hoặc `VBAP_Studio.pyw`.
+- **Hoặc dùng `run_tool.bat`:** Tự động gọi `pythonw.exe` chạy ngầm và tự đóng tab terminal ngay lập tức.
+- **Từ dòng lệnh (nếu muốn xem stdout):**
 ```powershell
-python gui.py
+pythonw gui.py
 ```
 
 ### 2. Dòng lệnh (CLI)

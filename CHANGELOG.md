@@ -2,6 +2,23 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.17.0] — 2026-12-24 16:34:32
+- **Release**: `v1.17.0 — Redesign-desktop-gui-to-high-dpi-pyqt6 (2026-12-24)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.16.2`)
+- **Summary**: Redesign desktop GUI to High-DPI PyQt6 VBAP Studio (UI/UX Pro Max Dark/Light themes, vector SVG icons, semantic status pills, live filtered log console) and eliminate extra terminal tab with pythonw zero-terminal launchers (41/41 tests pass)
+- **Diff Stat**: `4 files changed, 94 insertions(+), 913 deletions(-)`
+- **Key Files**:
+- + `VBAP_Studio.pyw` (added)
+- + `VBAP_Studio.vbs` (added)
+- + `assets/` (added)
+- + `design-system/` (added)
+- + `tests/test_gui_studio.py` (added)
+- + `ui/` (added)
+- ~ `.gitignore` (modified)
+- ~ `README.md` (modified)
+- ~ `gui.py` (modified)
+- ~ `run_tool.bat` (modified)
+
 ## [v1.16.2] — 2026-12-24 13:36:57
 - **Release**: `v1.16.2 — Fix-intermittent-android-anr-app-not-responding (2026-12-24)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.16.1`)
