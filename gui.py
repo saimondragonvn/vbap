@@ -226,7 +226,7 @@ class VBAPHupSMSApp(tk.Tk):
 
         ttk.Label(
             tab_smart,
-            text="※ Tự động bấm Bỏ qua (450,1352) & nút xám đóng 2 bảng Chúc mừng nhiệm vụ (450,1515)",
+            text="※ Điều khiển qua UI Selector (config/selectors.json) + tỷ lệ wm size động — chạy chuẩn cả khi thu nhỏ cửa sổ",
             foreground="#0b6e4f",
             font=("Segoe UI", 8),
         ).pack(anchor="w", pady=(0, 6))

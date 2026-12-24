@@ -156,6 +156,20 @@ class MuMuController:
         self._u2_devices: dict[str, Any] = {}
         self._u2_failed: set[str] = set()
         self.use_u2: bool = _u2 is not None
+        self._ui_actions: Any = None
+
+    @property
+    def ui(self) -> Any:
+        """Lazily initialized UIActions layer backed by `config/selectors.json`."""
+        if self._ui_actions is None:
+            from core.ui_actions import UIActions
+
+            self._ui_actions = UIActions(self)
+        return self._ui_actions
+
+    def get_u2_device(self, serial: str) -> Any | None:
+        """Public accessor for the cached persistent uiautomator2 device."""
+        return self._get_u2_device(serial)
 
     def _get_serial_lock(self, serial: str) -> threading.Lock:
         with self._serial_locks_guard:
@@ -353,7 +367,7 @@ class MuMuController:
         return ""
 
     def get_screen_size(self, serial: str) -> tuple[int, int]:
-        """Return (width, height) cached per VM serial; falls back to (900, 1600)."""
+        """Return live internal Android (width, height) cached per VM serial (raises MuMuError if unreadable)."""
         cached = self._screen_sizes.get(serial)
         if cached:
             return cached
@@ -377,7 +391,7 @@ class MuMuController:
                 return size
         except MuMuError:
             pass
-        return (900, 1600)
+        raise MuMuError(f"Không đọc được độ phân giải màn hình (wm size) của thiết bị {serial}.")
 
     def _cleanup_stuck_uiautomator(self, serial: str) -> None:
         """Kill any zombie uiautomator left behind after a timeout/null-root bridge hang."""
@@ -646,10 +660,13 @@ class MuMuController:
                 else:
                     raise MuMuError("no otp node")
             except MuMuError:
-                w, h = self.get_screen_size(instance.serial)
-                cx, cy = int(w * 0.5), int(h * 0.2494)
+                fb = self.ui.selectors.fallback_ratio("otp.input")
+                if not fb:
+                    self.ui.capture_error_artifacts(instance.serial, "otp_input_missing")
+                    raise MuMuError("Không tìm thấy ô OTP và chưa cấu hình fallback_ratio cho 'otp.input'.")
+                cx, cy = self.ui.ratio_to_point(instance.serial, fb[0], fb[1])
                 tap_cmd = f"input tap {cx} {cy}; sleep 0.22; "
-                branch_note = f"Dán OTP nhanh vào otp-input-container ({cx}, {cy})"
+                branch_note = f"Dán OTP nhanh vào otp-input-container ({cx}, {cy}) [ratio {fb[0]:.4f},{fb[1]:.4f}]"
         elif mode == "auto":
             xml_text = self.dump_ui_xml(instance.serial, timeout=10, retries=3, compressed=True)
             found = self.find_input_field(xml_text, field_type=field_type)
@@ -733,14 +750,19 @@ class MuMuController:
         instance: MuMuInstance,
         button_texts: tuple[str, ...] = ("Đăng ký",),
         hide_keyboard: bool = True,
-        min_y: int = 700,
+        min_y: int = 0,
+        min_y_ratio: float | None = None,
     ) -> str | None:
-        """Locate and tap a button on screen (e.g. bottom 'Đăng ký' button)."""
+        """Locate and tap a button on screen using live XML / screen-ratio threshold."""
         self.connect(instance)
         if hide_keyboard:
             self.hide_keyboard_if_shown(instance.serial)
+        effective_min_y = min_y
+        if min_y_ratio is not None:
+            _w, h = self.get_screen_size(instance.serial)
+            effective_min_y = int(round(h * float(min_y_ratio)))
         xml_text = self.dump_ui_xml(instance.serial)
-        found = self.find_button_by_text(xml_text, button_texts, prefer_bottom=True, min_y=min_y)
+        found = self.find_button_by_text(xml_text, button_texts, prefer_bottom=True, min_y=effective_min_y)
         if not found:
             return None
         x, y, label = found
@@ -808,8 +830,20 @@ class MuMuController:
         return True
 
     def _scroll_dob_column(self, serial: str, col_x: int, target_num: int, parser_fn, max_steps: int = 24) -> bool:
-        """Scroll a VBAP wheel picker column (center row y≈1355, step≈72px) until target_num is centered."""
-        center_y = 1355
+        """Scroll a VBAP wheel picker column using live `wm size` ratios until target_num is centered."""
+        screen_w, screen_h = self.get_screen_size(serial)
+        dob_cfg = self.ui.selectors.region("dob_picker")
+        center_y = int(round(screen_h * float(dob_cfg.get("center_y_ratio", 0.8469))))
+        col_tol = int(round(screen_w * float(dob_cfg.get("col_tolerance_ratio", 0.1444))))
+        min_item_y = int(round(screen_h * float(dob_cfg.get("min_y_ratio", 0.6875))))
+        step_px = max(24, int(round(screen_h * float(dob_cfg.get("step_px_ratio", 0.045)))))
+        y_clamp_lo = int(round(screen_h * 0.70))
+        y_clamp_hi = int(round(screen_h * 0.9875))
+        up_start = int(round(screen_h * float(dob_cfg.get("swipe_up_start_ratio", 0.9625))))
+        up_end = int(round(screen_h * float(dob_cfg.get("swipe_up_end_ratio", 0.65))))
+        dn_start = int(round(screen_h * float(dob_cfg.get("swipe_down_start_ratio", 0.675))))
+        dn_end = int(round(screen_h * float(dob_cfg.get("swipe_down_end_ratio", 0.975))))
+
         for _ in range(max_steps):
             xml_text = self.dump_ui_xml(serial)
             root = self._parse_xml_root(xml_text)
@@ -825,7 +859,7 @@ class MuMuController:
                 x1, y1, x2, y2 = rect
                 cx = (x1 + x2) // 2
                 cy = (y1 + y2) // 2
-                if abs(cx - col_x) > 130 or cy < 1100:
+                if abs(cx - col_x) > col_tol or cy < min_item_y:
                     continue
                 val = parser_fn(txt)
                 if val is not None:
@@ -835,44 +869,40 @@ class MuMuController:
                 return False
 
             col_items.sort(key=lambda item: item[2])
-            current_val, cur_y, cur_dist = col_items[0]
-            if current_val == target_num and cur_dist <= 35:
+            current_val, _cur_y, cur_dist = col_items[0]
+            if current_val == target_num and cur_dist <= max(18, step_px // 2):
                 return True
 
-            # If target is already visible in the wheel, nudge it straight to center_y
             visible_target = next((it for it in col_items if it[0] == target_num), None)
             if visible_target:
                 _, ty, _ = visible_target
                 dy = center_y - ty
-                start_y = max(1150, min(1550, ty))
-                end_y = max(1120, min(1580, start_y + dy))
-                self._adb(
-                    ["shell", "input", "swipe", str(col_x), str(start_y), str(col_x), str(end_y), "260"],
-                    serial=serial,
-                )
+                start_y = max(y_clamp_lo, min(y_clamp_hi - 20, ty))
+                end_y = max(min_item_y, min(y_clamp_hi, start_y + dy))
+                self.adb_swipe(serial, col_x, start_y, col_x, end_y, 260)
                 time.sleep(0.25)
                 continue
 
             diff = target_num - current_val
             if diff > 0:
-                # Need larger numbers -> swipe UP (finger moves from lower y to higher y)
                 if diff >= 15:
-                    self._adb(["shell", "input", "swipe", str(col_x), "1540", str(col_x), "1040", "140"], serial=serial)
+                    self.adb_swipe(serial, col_x, up_start, col_x, up_end, 140)
                 elif diff >= 5:
-                    self._adb(["shell", "input", "swipe", str(col_x), "1520", str(col_x), "1160", "220"], serial=serial)
+                    self.adb_swipe(serial, col_x, int(round(screen_h * 0.95)), col_x, int(round(screen_h * 0.725)), 220)
                 else:
-                    dist = min(320, diff * 72)
-                    self._adb(["shell", "input", "swipe", str(col_x), "1480", str(col_x), str(1480 - dist), "260"], serial=serial)
+                    dist = min(int(round(screen_h * 0.20)), diff * step_px)
+                    s_y = int(round(screen_h * 0.925))
+                    self.adb_swipe(serial, col_x, s_y, col_x, s_y - dist, 260)
             else:
-                # Need smaller numbers -> swipe DOWN
                 adiff = abs(diff)
                 if adiff >= 15:
-                    self._adb(["shell", "input", "swipe", str(col_x), "1080", str(col_x), "1560", "140"], serial=serial)
+                    self.adb_swipe(serial, col_x, dn_start, col_x, dn_end, 140)
                 elif adiff >= 5:
-                    self._adb(["shell", "input", "swipe", str(col_x), "1160", str(col_x), "1520", "220"], serial=serial)
+                    self.adb_swipe(serial, col_x, int(round(screen_h * 0.725)), col_x, int(round(screen_h * 0.95)), 220)
                 else:
-                    dist = min(320, adiff * 72)
-                    self._adb(["shell", "input", "swipe", str(col_x), "1220", str(col_x), str(1220 + dist), "260"], serial=serial)
+                    dist = min(int(round(screen_h * 0.20)), adiff * step_px)
+                    s_y = int(round(screen_h * 0.7625))
+                    self.adb_swipe(serial, col_x, s_y, col_x, s_y + dist, 260)
             time.sleep(0.3)
         return False
 
@@ -882,6 +912,8 @@ class MuMuController:
         if not m:
             return f"Ngày sinh '{dob_str}' sai định dạng DD/MM/YYYY"
         day, month, year = map(int, m.groups())
+        screen_w, screen_h = self.get_screen_size(serial)
+        dob_cfg = self.ui.selectors.region("dob_picker")
 
         found = self._find_node_by_resource_id(xml_text, "register-dob")
         if not found:
@@ -890,11 +922,11 @@ class MuMuController:
         if current_dob == f"{day:02d}/{month:02d}/{year:04d}":
             return f"Ngày sinh đã đúng ({current_dob})"
 
-        # Tap calendar icon on the right side of register-dob
-        icon_x = min(860, x2 + 32)
+        # Tap calendar icon on the right side of register-dob (relative to live width)
+        icon_x = min(int(round(screen_w * 0.955)), x2 + int(round(screen_w * 0.036)))
         icon_y = (y1 + y2) // 2
-        self._adb(["shell", "input", "tap", str(icon_x), str(icon_y)], serial=serial)
-        time.sleep(0.55)
+        self.adb_tap(serial, icon_x, icon_y)
+        time.sleep(0.45)
 
         def parse_day(t: str) -> int | None:
             return int(t) if re.fullmatch(r"\d{2}", t) and 1 <= int(t) <= 31 else None
@@ -906,21 +938,23 @@ class MuMuController:
         def parse_year(t: str) -> int | None:
             return int(t) if re.fullmatch(r"(19|20)\d{2}", t) else None
 
-        self._scroll_dob_column(serial, col_x=122, target_num=day, parser_fn=parse_day)
-        self._scroll_dob_column(serial, col_x=435, target_num=month, parser_fn=parse_month)
-        self._scroll_dob_column(serial, col_x=763, target_num=year, parser_fn=parse_year)
+        self._scroll_dob_column(serial, col_x=int(round(screen_w * float(dob_cfg.get("day_x_ratio", 0.1356)))), target_num=day, parser_fn=parse_day)
+        self._scroll_dob_column(serial, col_x=int(round(screen_w * float(dob_cfg.get("month_x_ratio", 0.4833)))), target_num=month, parser_fn=parse_month)
+        self._scroll_dob_column(serial, col_x=int(round(screen_w * float(dob_cfg.get("year_x_ratio", 0.8478)))), target_num=year, parser_fn=parse_year)
 
-        # Tap 'Xong' to confirm DatePicker
         picker_xml = self.dump_ui_xml(serial)
-        done_btn = self.find_button_by_text(picker_xml, ("Xong", "OK", "Xác nhận"), prefer_bottom=False, min_y=900)
+        done_btn = self.find_button_by_text(picker_xml, ("Xong", "OK", "Xác nhận"), prefer_bottom=False, min_y=int(round(screen_h * 0.45)))
         if done_btn:
-            self._adb(["shell", "input", "tap", str(done_btn[0]), str(done_btn[1])], serial=serial)
-            time.sleep(0.3)
+            self.adb_tap(serial, done_btn[0], done_btn[1])
+            time.sleep(0.25)
             return f"Đã chọn ngày sinh {day:02d}/{month:02d}/{year:04d}"
         return "Đã cuộn ngày sinh nhưng không thấy nút Xong"
 
-    def _detect_year_column_x(self, picker_xml: str, screen_w: int) -> int:
+    def _detect_year_column_x(self, picker_xml: str, screen_w: int, screen_h: int | None = None) -> int:
         """Detect center X of the Year column inside 'Chọn ngày sinh' modal from live XML."""
+        dob_cfg = self.ui.selectors.region("dob_picker")
+        min_y = int(round(screen_h * float(dob_cfg.get("year_min_y_ratio", 0.55)))) if screen_h else 0
+        min_x_r = float(dob_cfg.get("year_min_x_ratio", 0.6))
         root = self._parse_xml_root(picker_xml)
         if root is not None:
             xs: list[int] = []
@@ -933,12 +967,12 @@ class MuMuController:
                     continue
                 cx = (rect[0] + rect[2]) // 2
                 cy = (rect[1] + rect[3]) // 2
-                if cy >= 900 and cx >= screen_w * 0.6:
+                if cy >= min_y and cx >= screen_w * min_x_r:
                     xs.append(cx)
             if xs:
                 xs.sort()
                 return xs[len(xs) // 2]
-        return int(screen_w * 0.848)
+        return int(round(screen_w * float(dob_cfg.get("year_x_ratio", 0.8478))))
 
     def select_dob_fast_under_year(self, serial: str, xml_text: str | None = None, max_year: int = 2005) -> str:
         """
@@ -1150,32 +1184,22 @@ class MuMuController:
 
         return " | ".join(done_parts) if done_parts else "Không điền trường nào"
 
-    # --- Fast UI action helpers (persistent u2 HTTP first, ADB shell fallback) ---
+    # --- Fast UI touch helpers (direct ADB shell bypasses u2 10s waitForIdle stall on RN/MuMu 12) ---
     def adb_tap(self, serial: str, x: int, y: int) -> None:
-        dev = self._get_u2_device(serial)
-        if dev is not None:
-            try:
-                with self._get_serial_lock(serial):
-                    dev.click(int(x), int(y))
-                return
-            except Exception:
-                self._drop_u2_device(serial)
-        self._adb(["shell", "input", "tap", str(x), str(y)], serial=serial)
+        self._adb(["shell", "input", "tap", str(int(x)), str(int(y))], serial=serial)
 
     def adb_swipe(self, serial: str, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 250) -> None:
-        dev = self._get_u2_device(serial)
-        if dev is not None:
-            try:
-                with self._get_serial_lock(serial):
-                    if int(x1) == int(x2) and int(y1) == int(y2) and duration_ms >= 400:
-                        dev.long_click(int(x1), int(y1), duration=max(0.4, duration_ms / 1000.0))
-                    else:
-                        dev.swipe(int(x1), int(y1), int(x2), int(y2), duration=max(0.05, duration_ms / 1000.0))
-                return
-            except Exception:
-                self._drop_u2_device(serial)
         self._adb(
-            ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(max(40, duration_ms))],
+            [
+                "shell",
+                "input",
+                "swipe",
+                str(int(x1)),
+                str(int(y1)),
+                str(int(x2)),
+                str(int(y2)),
+                str(max(40, int(duration_ms))),
+            ],
             serial=serial,
         )
 

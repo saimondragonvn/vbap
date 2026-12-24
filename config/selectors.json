@@ -1,0 +1,346 @@
+{
+  "version": "1.0.0",
+  "app": {
+    "package": "com.halotimesgroup.vbap.app",
+    "launcher_activity": "com.halotimesgroup.vbap.app/com.halotimesgroup.vbap.SplashActivity"
+  },
+  "screens": {
+    "launcher": {
+      "component": "com.halotimesgroup.vbap.app/com.halotimesgroup.vbap.SplashActivity"
+    },
+    "profile_url": {
+      "action": "android.intent.action.VIEW",
+      "uri_template": "https://web.vbap.vn/profile/{username}"
+    },
+    "post_url": {
+      "action": "android.intent.action.VIEW",
+      "uri_template": "https://web.vbap.vn/posts/{post_id}"
+    },
+    "community_url": {
+      "action": "android.intent.action.VIEW",
+      "uri_template": "https://web.vbap.vn/communities/{community_id}"
+    },
+    "app_scheme": {
+      "action": "android.intent.action.VIEW",
+      "uri_template": "vbap://{path}"
+    }
+  },
+  "popup_dismiss_labels": [
+    "Cho phép",
+    "Trong khi dùng ứng dụng",
+    "Chỉ lần này",
+    "Bỏ qua",
+    "Để sau",
+    "Đã hiểu",
+    "Đóng"
+  ],
+  "elements": {
+    "register.fullname": {
+      "selectors": [
+        { "resourceId": "register-fullname" },
+        { "className": "android.widget.EditText", "textContains": "họ và tên" }
+      ],
+      "placeholder_hints": ["nhập họ và tên"]
+    },
+    "register.phone": {
+      "selectors": [
+        { "resourceId": "register-phone" },
+        { "className": "android.widget.EditText", "textContains": "số điện thoại" }
+      ],
+      "placeholder_hints": ["nhập số điện thoại"]
+    },
+    "register.dob": {
+      "selectors": [
+        { "resourceId": "register-dob" }
+      ],
+      "placeholder_hints": ["dd/mm/yyyy"]
+    },
+    "register.password": {
+      "selectors": [
+        { "resourceId": "register-password" },
+        { "className": "android.widget.EditText", "textContains": "nhập mật khẩu" }
+      ],
+      "placeholder_hints": ["nhập mật khẩu"]
+    },
+    "register.confirm_password": {
+      "selectors": [
+        { "resourceId": "register-confirm-password" },
+        { "className": "android.widget.EditText", "textContains": "nhập lại mật khẩu" }
+      ],
+      "placeholder_hints": ["nhập lại mật khẩu"]
+    },
+    "register.submit": {
+      "selectors": [
+        { "resourceId": "register-submit" },
+        { "description": "Đăng ký" },
+        { "text": "Đăng ký" },
+        { "text": "Tiếp tục" },
+        { "text": "Gửi mã" },
+        { "text": "Gửi OTP" }
+      ],
+      "min_y_ratio": 0.4375
+    },
+    "otp.input": {
+      "selectors": [
+        { "resourceId": "otp-input-container" },
+        { "resourceId": "field/code" }
+      ],
+      "fallback_ratio": [0.5, 0.2494]
+    },
+    "otp.confirm_button": {
+      "selectors": [
+        { "text": "Xác nhận" },
+        { "text": "Xác thực" },
+        { "text": "Tiếp tục" },
+        { "text": "Hoàn tất" }
+      ],
+      "min_y_ratio": 0.375
+    },
+    "dob_picker.done": {
+      "selectors": [
+        { "text": "Xong" },
+        { "text": "OK" },
+        { "text": "Xác nhận" }
+      ],
+      "min_y_ratio": 0.45
+    },
+    "onboarding.display_name": {
+      "selectors": [
+        { "resourceId": "newDisplayName" }
+      ]
+    },
+    "onboarding.continue": {
+      "selectors": [
+        { "text": "Tiếp tục" }
+      ],
+      "min_y_ratio": 0.5625
+    },
+    "overlay.complete_profile_skip": {
+      "selectors": [
+        { "text": "Bỏ qua" },
+        { "description": "Bỏ qua" }
+      ],
+      "fallback_ratio": [0.5, 0.845]
+    },
+    "overlay.task_complete_dismiss": {
+      "selectors": [
+        { "text": "Đóng" },
+        { "description": "Đóng" },
+        { "text": "Để sau" },
+        { "text": "Bỏ qua" }
+      ],
+      "fallback_ratio": [0.5, 0.946875]
+    },
+    "nav.home_tab": {
+      "selectors": [
+        { "textContains": "Trang chủ" },
+        { "descriptionContains": "Trang chủ" },
+        { "text": "Home" }
+      ],
+      "min_y_ratio": 0.85,
+      "fallback_ratio": [0.0833, 0.962]
+    },
+    "nav.profile_tab": {
+      "selectors": [
+        { "textContains": "Hồ sơ" },
+        { "descriptionContains": "Hồ sơ" },
+        { "textContains": "Cá nhân" },
+        { "text": "Profile" }
+      ],
+      "min_y_ratio": 0.85,
+      "fallback_ratio": [0.9167, 0.962]
+    },
+    "profile.change_avatar": {
+      "selectors": [
+        { "text": "Đổi ảnh đại diện" },
+        { "description": "Đổi ảnh đại diện" }
+      ]
+    },
+    "profile.open_gallery": {
+      "selectors": [
+        { "text": "Mở thư viện" },
+        { "description": "Mở thư viện" }
+      ]
+    },
+    "profile.menu_button": {
+      "selectors": [
+        { "descriptionContains": "Cài đặt", "clickable": true },
+        { "descriptionContains": "Tùy chọn", "clickable": true },
+        { "descriptionContains": "Menu", "clickable": true },
+        { "descriptionContains": "Khác", "clickable": true },
+        { "descriptionContains": "Thêm", "clickable": true }
+      ],
+      "min_y_ratio": 0.15,
+      "max_y_ratio": 0.5
+    },
+    "settings.personal_info": {
+      "selectors": [
+        { "text": "Thông tin cá nhân" },
+        { "description": "Thông tin cá nhân" }
+      ]
+    },
+    "settings.logout": {
+      "selectors": [
+        { "text": "Đăng xuất", "clickable": true },
+        { "description": "Đăng xuất", "clickable": true }
+      ],
+      "min_y_ratio": 0.25
+    },
+    "settings.logout_confirm": {
+      "selectors": [
+        { "text": "Đăng xuất", "clickable": true },
+        { "description": "Đăng xuất", "clickable": true }
+      ],
+      "min_y_ratio": 0.5625
+    },
+    "edit_profile.save": {
+      "selectors": [
+        { "text": "Lưu" },
+        { "description": "Lưu" }
+      ],
+      "max_y_ratio": 0.1125
+    },
+    "gallery.add": {
+      "selectors": [
+        { "text": "Thêm", "clickable": true },
+        { "description": "Thêm", "clickable": true }
+      ]
+    },
+    "camera.upload": {
+      "selectors": [
+        { "textContains": "Tải lên", "clickable": true },
+        { "descriptionContains": "Tải lên", "clickable": true },
+        { "textContains": "Upload", "clickable": true },
+        { "text": "Xong", "clickable": true },
+        { "text": "Lưu", "clickable": true },
+        { "text": "Cập nhật", "clickable": true }
+      ],
+      "min_y_ratio": 0.72
+    },
+    "post.composer_bar": {
+      "selectors": [
+        { "textContains": "Đăng gì đó để kiếm thêm bắp" },
+        { "textContains": "Đăng gì đó" },
+        { "textContains": "kiếm thêm bắp" }
+      ]
+    },
+    "post.publish": {
+      "selectors": [
+        { "text": "Đăng", "clickable": true },
+        { "description": "Đăng", "clickable": true },
+        { "text": "Đăng" }
+      ],
+      "max_y_ratio": 0.24
+    },
+    "search.input": {
+      "selectors": [
+        { "className": "android.widget.EditText", "textContains": "Tìm" },
+        { "className": "android.widget.EditText", "textContains": "Search" },
+        { "textContains": "Tìm kiếm" }
+      ],
+      "max_y_ratio": 0.16
+    },
+    "newsfeed.search_button": {
+      "selectors": [
+        { "descriptionContains": "Tìm kiếm", "clickable": true },
+        { "textContains": "Tìm kiếm", "clickable": true },
+        { "descriptionContains": "Search", "clickable": true }
+      ],
+      "max_y_ratio": 0.16
+    },
+    "corn.gift_button": {
+      "selectors": [
+        { "text": "Tặng bắp", "clickable": true },
+        { "description": "Tặng bắp", "clickable": true }
+      ],
+      "min_y_ratio": 0.1375,
+      "max_y_ratio": 0.9125
+    },
+    "auth.enter_village": {
+      "selectors": [
+        { "text": "Vào làng", "clickable": true },
+        { "text": "Vào làng" }
+      ]
+    },
+    "auth.login_register": {
+      "selectors": [
+        { "text": "Đăng ký", "clickable": true },
+        { "text": "Tạo tài khoản", "clickable": true },
+        { "text": "Đăng ký" },
+        { "text": "Tạo tài khoản" }
+      ],
+      "min_y_ratio": 0.5
+    }
+  },
+  "regions": {
+    "dob_picker": {
+      "center_y_ratio": 0.8469,
+      "day_x_ratio": 0.1356,
+      "month_x_ratio": 0.4833,
+      "year_x_ratio": 0.8478,
+      "drag_top_ratio": 0.675,
+      "drag_bottom_ratio": 0.9625,
+      "drag_year_default_start": 0.69,
+      "drag_year_default_end": 0.96,
+      "col_tolerance_ratio": 0.1444,
+      "min_y_ratio": 0.6875,
+      "step_px_ratio": 0.045,
+      "swipe_up_start_ratio": 0.9625,
+      "swipe_up_end_ratio": 0.65,
+      "swipe_down_start_ratio": 0.675,
+      "swipe_down_end_ratio": 0.975,
+      "year_min_x_ratio": 0.6,
+      "year_min_y_ratio": 0.55
+    },
+    "gallery_tile": {
+      "min_y_ratio": 0.125,
+      "min_w_ratio": 0.222,
+      "max_w_ratio": 0.4,
+      "min_h_ratio": 0.09375,
+      "max_h_ratio": 0.225,
+      "row_bucket_ratio": 0.0375
+    },
+    "bottom_tab_bar": {
+      "min_y_ratio": 0.88,
+      "min_w_ratio": 0.055,
+      "max_w_ratio": 0.3,
+      "min_h_ratio": 0.025,
+      "max_h_ratio": 0.1125
+    },
+    "fullscreen_container": {
+      "max_w_ratio": 0.91,
+      "max_h_ratio": 0.5
+    },
+    "corn_bar": {
+      "min_x_ratio": 0.611,
+      "dy_ratio": 0.0281
+    },
+    "swipes": {
+      "profile_refresh": [0.5, 0.3875, 0.5, 0.8375],
+      "profile_scroll_top": [0.5, 0.3, 0.5, 0.8],
+      "edit_scroll_up": [0.5, 0.35, 0.5, 0.72],
+      "edit_scroll_down": [0.5, 0.76, 0.5, 0.32],
+      "newsfeed_scroll_top": [0.5, 0.28, 0.5, 0.85],
+      "user_post_scroll": [0.5, 0.8, 0.5, 0.2875],
+      "settings_logout_scroll": [0.5, 0.8625, 0.5, 0.1375]
+    }
+  },
+  "overlay_probes": {
+    "task_complete": {
+      "corner_left": [0.0667, 0.05],
+      "corner_right": [0.9333, 0.05],
+      "orange_btn": [0.5, 0.86625],
+      "gray_btn": [0.5, 0.946875],
+      "dismiss_ratio": [0.5, 0.946875]
+    },
+    "complete_profile": {
+      "corner_left": [0.0667, 0.05],
+      "corner_right": [0.9333, 0.05],
+      "blue_btn": [0.5, 0.795],
+      "white_left": [0.3556, 0.845],
+      "white_right": [0.6444, 0.845],
+      "white_below": [0.5, 0.86625],
+      "dismiss_ratio": [0.5, 0.845]
+    }
+  }
+}

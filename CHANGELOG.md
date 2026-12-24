@@ -2,6 +2,21 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.13.0] — 2026-12-24 12:32:48
+- **Release**: `v1.13.0 — Upgrade-window-independent-ui-action-layer-core (2026-12-24)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.12.0`)
+- **Summary**: Upgrade window-independent UI Action Layer (core/ui_actions.py + config/selectors.json), dynamic wm size ratios, fix 10s u2 click waitForIdle stall (210-630ms via direct ADB touch), throttle screencap fallback, error XML/PNG logs, 17 unit tests pass
+- **Diff Stat**: `5 files changed, 412 insertions(+), 287 deletions(-)`
+- **Key Files**:
+- + `config/` (added)
+- + `core/` (added)
+- + `tests/test_ui_actions.py` (added)
+- ~ `gui.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mmor_player.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.12.0] — 2026-12-24 12:24:19
 - **Release**: `v1.12.0 — Rebuild-fault-tolerant-hupsms-otp-client-state (2026-12-24)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.11.2`)

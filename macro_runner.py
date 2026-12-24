@@ -334,13 +334,22 @@ class MultiMuMuMacroRunner:
             if options.auto_click_register:
                 st.phase = f"{loop_tag}3. Bấm Đăng ký..."
                 self._emit_state(st)
-                time.sleep(0.4)
-                btn_note = self.mumu.tap_button(
-                    instance=inst,
-                    button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
-                    hide_keyboard=True,
-                    min_y=700,
+                reg_res = self.mumu.ui.click_element(
+                    inst,
+                    "register.submit",
+                    timeout=3.0,
+                    allow_ratio_fallback=False,
+                    prefer_bottom=True,
                 )
+                if reg_res.ok:
+                    btn_note = reg_res.message
+                else:
+                    btn_note = self.mumu.tap_button(
+                        instance=inst,
+                        button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
+                        hide_keyboard=True,
+                        min_y_ratio=0.4375,
+                    )
                 if btn_note:
                     st.note = btn_note
                     self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
@@ -385,13 +394,23 @@ class MultiMuMuMacroRunner:
             if options.auto_click_register:
                 st.phase = f"{loop_tag}3. Bấm Đăng ký..."
                 self._emit_state(st)
-                time.sleep(0.4)
-                btn_note = self.mumu.tap_button(
-                    instance=inst,
-                    button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
-                    hide_keyboard=True,
-                    min_y=700,
+                self.mumu.hide_keyboard_if_shown(inst.serial)
+                reg_res = self.mumu.ui.click_element(
+                    inst,
+                    "register.submit",
+                    timeout=3.5,
+                    allow_ratio_fallback=False,
+                    prefer_bottom=True,
                 )
+                if reg_res.ok:
+                    btn_note = reg_res.message
+                else:
+                    btn_note = self.mumu.tap_button(
+                        instance=inst,
+                        button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
+                        hide_keyboard=False,
+                        min_y_ratio=0.4375,
+                    )
                 if btn_note:
                     st.note = btn_note
                     self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
@@ -500,15 +519,16 @@ class MultiMuMuMacroRunner:
             st.note = f"OTP {final_status.otp} — {otp_note}"
             self._emit_log(f"[{inst.name}] {loop_tag}Đã dán OTP [{final_status.otp}] — {otp_note}")
             if options.auto_click_confirm_otp:
-                time.sleep(0.3)
-                c_note = self.mumu.tap_button(
-                    instance=inst,
-                    button_texts=("Xác nhận", "Xác thực", "Tiếp tục", "Hoàn tất"),
-                    hide_keyboard=True,
-                    min_y=600,
+                self.mumu.hide_keyboard_if_shown(inst.serial)
+                c_res = self.mumu.ui.click_element(
+                    inst,
+                    "otp.confirm_button",
+                    timeout=2.5,
+                    allow_ratio_fallback=False,
+                    prefer_bottom=True,
                 )
-                if c_note:
-                    self._emit_log(f"[{inst.name}] {loop_tag}{c_note}")
+                if c_res.ok:
+                    self._emit_log(f"[{inst.name}] {loop_tag}{c_res.message}")
 
             # 6. Verify OTP succeeded, then run Smart Macro or MuMu .mmor macro
             should_post = (

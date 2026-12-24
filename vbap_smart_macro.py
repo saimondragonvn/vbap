@@ -24,20 +24,6 @@ from mumu_controller import MuMuController, MuMuError, MuMuInstance
 
 DEFAULT_POST_FILE = Path(__file__).resolve().parent / "default_post.txt"
 
-# Verified 900x1600 overlay dismiss points (animated popups block uiautomator dump)
-COMPLETE_PROFILE_SKIP_PT = (450, 1352)  # 'Bỏ qua' text inside 'Hoàn thiện hồ sơ của bạn'
-TASK_COMPLETE_CANCEL_PT = (450, 1515)   # Gray cancel/dismiss button on 'Chúc mừng!' modal
-
-POPUP_DISMISS_LABELS = (
-    "Cho phép",
-    "Trong khi dùng ứng dụng",
-    "Chỉ lần này",
-    "Bỏ qua",
-    "Để sau",
-    "Đã hiểu",
-    "Đóng",
-)
-
 
 @dataclass(frozen=True)
 class SmartMacroConfig:
@@ -136,11 +122,24 @@ def _find_node_by_labels(
     return matches[0]
 
 
-def _find_gallery_tiles(xml_text: str) -> list[tuple[int, int]]:
-    """Find square photo grid tiles in VBAP's in-app gallery bottom sheet."""
+def _find_gallery_tiles(
+    xml_text: str,
+    screen_w: int,
+    screen_h: int,
+    region_cfg: dict[str, float] | None = None,
+) -> list[tuple[int, int]]:
+    """Find square photo grid tiles in VBAP's in-app gallery bottom sheet using relative ratios."""
     root = _parse_xml(xml_text)
     if root is None:
         return []
+    cfg = region_cfg or {}
+    min_y = int(round(screen_h * float(cfg.get("min_y_ratio", 0.125))))
+    min_w = int(round(screen_w * float(cfg.get("min_w_ratio", 0.222))))
+    max_w = int(round(screen_w * float(cfg.get("max_w_ratio", 0.40))))
+    min_h = int(round(screen_h * float(cfg.get("min_h_ratio", 0.09375))))
+    max_h = int(round(screen_h * float(cfg.get("max_h_ratio", 0.225))))
+    row_bucket = max(12, int(round(screen_h * float(cfg.get("row_bucket_ratio", 0.0375)))))
+
     tiles: list[tuple[int, int]] = []
     for node in root.iter("node"):
         if node.attrib.get("clickable") != "true":
@@ -150,10 +149,9 @@ def _find_gallery_tiles(xml_text: str) -> list[tuple[int, int]]:
             continue
         x1, y1, x2, y2 = rect
         w, h = x2 - x1, y2 - y1
-        # Standard 3-column grid tiles are ~295x295 starting below header (y >= 210)
-        if y1 >= 200 and 200 <= w <= 360 and 150 <= h <= 360:
+        if y1 >= min_y and min_w <= w <= max_w and min_h <= h <= max_h:
             tiles.append(_center(rect))
-    tiles.sort(key=lambda pt: (pt[1] // 60, pt[0]))
+    tiles.sort(key=lambda pt: (pt[1] // row_bucket, pt[0]))
     return tiles
 
 
@@ -246,6 +244,8 @@ def _find_clickable_in_rect(
     desc_hints: tuple[str, ...] = (),
     prefer: str = "first",  # "left" | "right" | "top" | "bottom" | "center" | "first"
     target_x: int | None = None,
+    screen_size: tuple[int, int] | None = None,
+    max_container_ratios: tuple[float, float] = (0.91, 0.5),
 ) -> tuple[int, int] | None:
     """Find an actual clickable UI button/ViewGroup inside region [x1, y1, x2, y2]."""
     root = _parse_xml(xml_text)
@@ -254,6 +254,8 @@ def _find_clickable_in_rect(
     hints = tuple(h.strip().lower() for h in desc_hints if h.strip())
     hinted: list[tuple[int, int]] = []
     others: list[tuple[int, int]] = []
+    max_cw = int(round(screen_size[0] * max_container_ratios[0])) if screen_size else 999999
+    max_ch = int(round(screen_size[1] * max_container_ratios[1])) if screen_size else 999999
     for node in root.iter("node"):
         if node.attrib.get("clickable") != "true":
             continue
@@ -263,8 +265,8 @@ def _find_clickable_in_rect(
         if not rect:
             continue
         w, h = rect[2] - rect[0], rect[3] - rect[1]
-        # Skip full-screen overlay containers
-        if w > 820 and h > 800:
+        # Skip full-screen overlay containers relative to live screen dimensions
+        if w > max_cw and h > max_ch:
             continue
         cx, cy = _center(rect)
         if not (x1 <= cx <= x2 and y1 <= cy <= y2):
@@ -312,7 +314,7 @@ def _find_bottom_tab_point(xml_text: str, which: str, screen_w: int, screen_h: i
             continue
         w, h = rect[2] - rect[0], rect[3] - rect[1]
         cx, cy = _center(rect)
-        if cy >= min_y and 50 <= w <= int(screen_w * 0.30) and 40 <= h <= 180:
+        if cy >= min_y and int(round(screen_w * 0.055)) <= w <= int(screen_w * 0.30) and int(round(screen_h * 0.025)) <= h <= int(round(screen_h * 0.1125)):
             tabs.append((cx, cy))
     if len(tabs) >= 4:
         tabs.sort(key=lambda p: p[0])
@@ -375,11 +377,20 @@ def _read_profile_corn_balance(xml_text: str) -> int | None:
     return candidates[0][1]
 
 
-def _read_post_corn_count(xml_text: str, corn_y: int) -> int | None:
+def _read_post_corn_count(
+    xml_text: str,
+    corn_y: int,
+    screen_w: int,
+    screen_h: int,
+    corn_cfg: dict[str, float] | None = None,
+) -> int | None:
     """Read total corn counter on the right side of the same action bar row as 'Tặng bắp'."""
     root = _parse_xml(xml_text)
     if root is None:
         return None
+    cfg = corn_cfg or {}
+    min_x = int(round(screen_w * float(cfg.get("min_x_ratio", 0.611))))
+    max_dy = int(round(screen_h * float(cfg.get("dy_ratio", 0.0281))))
     candidates: list[tuple[int, int]] = []
     for node in root.iter("node"):
         if "TextView" not in node.attrib.get("class", ""):
@@ -392,7 +403,7 @@ def _read_post_corn_count(xml_text: str, corn_y: int) -> int | None:
         if not rect:
             continue
         cx, cy = _center(rect)
-        if cx >= 550 and abs(cy - corn_y) <= 45:
+        if cx >= min_x and abs(cy - corn_y) <= max_dy:
             candidates.append((cx, val))
     if not candidates:
         return None
@@ -412,6 +423,7 @@ class VBAPSmartMacro:
 
     def __init__(self, mumu: MuMuController):
         self.mumu = mumu
+        self.ui = mumu.ui
 
     def _safe_dump(self, serial: str, retries: int = 3, timeout: int = 12, compressed: bool = False) -> str:
         return self.mumu.dump_ui_xml(serial, timeout=timeout, retries=retries, compressed=compressed)
@@ -452,9 +464,12 @@ class VBAPSmartMacro:
         except Exception:
             pass
         # Last resort only when RN Newsfeed overlays omit the tab bar from AccessibilityNodeInfo
-        tx = int(w * (1 / 12)) if which == "home" else int(w * (11 / 12))
-        ty = int(h * 0.962)
-        self.mumu.adb_tap(serial, tx, ty)
+        fb_key = "nav.home_tab" if which == "home" else "nav.profile_tab"
+        fb = self.ui.selectors.fallback_ratio(fb_key)
+        if fb:
+            self.ui.tap_ratio(serial, fb[0], fb[1])
+            return
+        raise MuMuError(f"Không tìm thấy tab '{which}' và thiếu fallback_ratio '{fb_key}'.")
 
     def _tap_profile_menu_button(self, serial: str, timeout: float = 5.0) -> None:
         """Locate and tap the '...' settings menu icon on ProfileScreen via live full XML (waits & scrolls up if needed)."""
@@ -497,28 +512,30 @@ class VBAPSmartMacro:
         raise MuMuError("Không tìm thấy nút menu cài đặt ('...') trên trang Hồ sơ.")
 
     def _dismiss_popups(self, serial: str) -> bool:
-        # 1. Instant raw-RGBA detector for animated VBAP overlays (zero uiautomator hang!)
-        if self._check_and_tap_overlay(serial):
-            return True
-        # 2. Fallback XML check for standard system permission / dialog buttons
+        # 1. Lightweight XML selector check first (zero screenshot memory allocation!)
+        labels = self.ui.selectors.popup_labels()
         try:
-            xml = self.mumu.dump_ui_xml(serial, timeout=4)
+            xml = self.mumu.dump_ui_xml(serial, timeout=4, retries=1)
+            _w, h = self.mumu.get_screen_size(serial)
+            hit = _find_node_by_labels(xml, labels, exact=True, min_y=int(round(h * 0.125)), max_y=h)
+            if hit:
+                (x, y), _lbl, _ = hit
+                self.mumu.adb_tap(serial, x, y)
+                time.sleep(0.35)
+                return True
         except Exception:
-            return False
-        hit = _find_node_by_labels(xml, POPUP_DISMISS_LABELS, exact=True, min_y=200)
-        if hit:
-            (x, y), _lbl, _ = hit
-            self.mumu.adb_tap(serial, x, y)
-            time.sleep(0.5)
-            return True
-        return False
+            pass
+        # 2. Single-shot ratio-based RGBA fallback only when animated overlay omitted XML nodes
+        return bool(self._check_and_tap_overlay(serial))
 
     def _detect_overlay_popup(self, serial: str) -> str | None:
         """
-        Instant (~0.15s) raw RGBA screencap classifier for VBAP's animated overlays
-        where `uiautomator dump` always hangs with 'could not get idle state'.
+        Single-shot resolution-independent raw RGBA classifier for VBAP's animated overlays
+        where Accessibility XML is missing. Coordinates come from `config/selectors.json` ratios
+        and the raw buffer is freed immediately to keep RAM usage low on 8GB PCs.
         Returns: 'task_complete' | 'complete_profile' | None
         """
+        raw: bytes = b""
         try:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.run(
@@ -531,7 +548,7 @@ class VBAPSmartMacro:
             if proc.returncode != 0 or len(raw) < 16:
                 return None
             w, h, _fmt = struct.unpack_from("<III", raw, 0)
-            if w != 900 or h != 1600:
+            if w <= 0 or h <= 0:
                 return None
             expected_rgba = w * h * 4
             if len(raw) == 16 + expected_rgba:
@@ -541,57 +558,69 @@ class VBAPSmartMacro:
             else:
                 return None
 
-            def px(x: int, y: int) -> tuple[int, int, int]:
+            def px_ratio(pt_ratio: list[float] | tuple[float, float]) -> tuple[int, int, int]:
+                x = max(0, min(w - 1, int(round(w * float(pt_ratio[0])))))
+                y = max(0, min(h - 1, int(round(h * float(pt_ratio[1])))))
                 i = hdr + (y * w + x) * 4
                 return raw[i], raw[i + 1], raw[i + 2]
 
-            tl, tr = px(60, 80), px(840, 80)
-            p_orange = px(450, 1386)
-            p_gray = px(450, 1515)
-            # 'Chúc mừng! Bạn đã hoàn thành nhiệm vụ' dark sunburst modal
-            if (
-                max(tl) < 55
-                and max(tr) < 55
-                and p_orange[0] > 210
-                and 75 <= p_orange[1] <= 215
-                and p_orange[2] < 65
-                and 45 <= p_gray[0] <= 115
-                and abs(p_gray[0] - p_gray[2]) < 25
-            ):
-                return "task_complete"
+            tc = self.ui.selectors.overlay_probe("task_complete")
+            if tc:
+                tl = px_ratio(tc["corner_left"])
+                tr = px_ratio(tc["corner_right"])
+                p_orange = px_ratio(tc["orange_btn"])
+                p_gray = px_ratio(tc["gray_btn"])
+                if (
+                    max(tl) < 55
+                    and max(tr) < 55
+                    and p_orange[0] > 210
+                    and 75 <= p_orange[1] <= 215
+                    and p_orange[2] < 65
+                    and 45 <= p_gray[0] <= 115
+                    and abs(p_gray[0] - p_gray[2]) < 25
+                ):
+                    return "task_complete"
 
-            # 'Hoàn thiện hồ sơ của bạn' modal on top of NewsfeedScreen
-            # Check clean white wings (320, 1352) & (580, 1352) so gray text of 'Bỏ qua' at x=450 NEVER breaks the check!
-            p_blue = px(450, 1272)
-            p_wleft = px(320, 1352)
-            p_wright = px(580, 1352)
-            p_wbelow = px(450, 1386)
-            avg_tl = (tl[0] + tl[1] + tl[2]) / 3.0
-            avg_tr = (tr[0] + tr[1] + tr[2]) / 3.0
-            if (
-                35 <= avg_tl <= 165
-                and 35 <= avg_tr <= 165
-                and p_blue[0] < 120
-                and 95 <= p_blue[1] <= 200
-                and p_blue[2] > 200
-                and min(p_wleft) > 220
-                and min(p_wright) > 220
-                and min(p_wbelow) > 220
-            ):
-                return "complete_profile"
+            cp = self.ui.selectors.overlay_probe("complete_profile")
+            if cp:
+                tl = px_ratio(cp["corner_left"])
+                tr = px_ratio(cp["corner_right"])
+                p_blue = px_ratio(cp["blue_btn"])
+                p_wleft = px_ratio(cp["white_left"])
+                p_wright = px_ratio(cp["white_right"])
+                p_wbelow = px_ratio(cp["white_below"])
+                avg_tl = (tl[0] + tl[1] + tl[2]) / 3.0
+                avg_tr = (tr[0] + tr[1] + tr[2]) / 3.0
+                if (
+                    35 <= avg_tl <= 165
+                    and 35 <= avg_tr <= 165
+                    and p_blue[0] < 120
+                    and 95 <= p_blue[1] <= 200
+                    and p_blue[2] > 200
+                    and min(p_wleft) > 220
+                    and min(p_wright) > 220
+                    and min(p_wbelow) > 220
+                ):
+                    return "complete_profile"
         except Exception:
             return None
+        finally:
+            del raw
         return None
 
     def _check_and_tap_overlay(self, serial: str) -> str | None:
         kind = self._detect_overlay_popup(serial)
-        if kind == "task_complete":
-            self.mumu.adb_tap(serial, TASK_COMPLETE_CANCEL_PT[0], TASK_COMPLETE_CANCEL_PT[1])
-            time.sleep(0.65)
-            return kind
-        if kind == "complete_profile":
-            self.mumu.adb_tap(serial, COMPLETE_PROFILE_SKIP_PT[0], COMPLETE_PROFILE_SKIP_PT[1])
-            time.sleep(0.65)
+        if kind in ("task_complete", "complete_profile"):
+            probe = self.ui.selectors.overlay_probe(kind) or {}
+            ratio = probe.get("dismiss_ratio")
+            if isinstance(ratio, (list, tuple)) and len(ratio) == 2:
+                self.ui.tap_ratio(serial, float(ratio[0]), float(ratio[1]))
+            else:
+                fb_key = "overlay.task_complete_dismiss" if kind == "task_complete" else "overlay.complete_profile_skip"
+                fb = self.ui.selectors.fallback_ratio(fb_key)
+                if fb:
+                    self.ui.tap_ratio(serial, fb[0], fb[1])
+            time.sleep(0.55)
             return kind
         return None
 
@@ -600,20 +629,41 @@ class VBAPSmartMacro:
         serial: str,
         max_wait: float = 2.8,
         stop_check: Callable[[], bool] | None = None,
+        rgba_poll_interval: float = 0.9,
     ) -> list[str]:
-        """Poll quickly via raw RGBA screencap to dismiss 'Hoàn thiện hồ sơ' & 'Chúc mừng!' popups."""
+        """
+        RAM-conscious popup dismissal at transition checkpoints:
+        - Checks lightweight XML selectors first (no screenshot allocation).
+        - Throttles raw RGBA screencap fallback to >= 0.9s intervals (5x less CPU/RAM than 0.18s loops).
+        """
         dismissed: list[str] = []
         deadline = time.monotonic() + max_wait
+        next_rgba_at = 0.0
+        labels = ("Bỏ qua", "Đóng", "Để sau", "Đã hiểu")
         while time.monotonic() < deadline:
             if stop_check and stop_check():
                 break
-            kind = self._check_and_tap_overlay(serial)
-            if kind:
-                dismissed.append(kind)
-                # Give app a short moment to reveal another stacked popup if any
-                deadline = max(deadline, time.monotonic() + 0.8)
-                continue
-            time.sleep(0.18)
+            # Fast XML check first (~40ms, ~35KB)
+            try:
+                hit = self.ui.find_element(serial, [{"text": l} for l in labels] + [{"description": l} for l in labels], timeout=0.0)
+                if hit is not None:
+                    _el, pt, lbl, _is_x = hit
+                    self.mumu.adb_tap(serial, pt[0], pt[1])
+                    dismissed.append(f"xml:{lbl}")
+                    deadline = max(deadline, time.monotonic() + 0.7)
+                    time.sleep(0.35)
+                    continue
+            except Exception:
+                pass
+            now = time.monotonic()
+            if now >= next_rgba_at:
+                kind = self._check_and_tap_overlay(serial)
+                next_rgba_at = time.monotonic() + max(0.5, float(rgba_poll_interval))
+                if kind:
+                    dismissed.append(kind)
+                    deadline = max(deadline, time.monotonic() + 0.8)
+                    continue
+            time.sleep(0.25)
         return dismissed
 
     def complete_display_name_onboarding(
@@ -625,7 +675,7 @@ class VBAPSmartMacro:
         """
         Handle brand-new account post-OTP onboarding:
         UpdateDisplayNameScreen -> enter display_name into 'newDisplayName' -> tap 'Tiếp tục' ->
-        wait for NewsfeedScreen -> dismiss 'Hoàn thiện hồ sơ của bạn' via 'Bỏ qua' (450, 1352).
+        wait for NewsfeedScreen -> dismiss 'Hoàn thiện hồ sơ của bạn' via selector / ratio fallback.
         Skips cleanly if the account is already past this screen.
         """
         serial = inst.serial
@@ -634,24 +684,26 @@ class VBAPSmartMacro:
 
         if act == "UpdateDisplayNameScreen":
             name = (cfg.display_name or "").strip() or "ngochuong"
-            xml = self._safe_dump(serial, retries=3, timeout=8)
-            node_info = self.mumu._find_node_by_resource_id(xml, "newDisplayName")
-            if not node_info:
-                raise MuMuError("Không tìm thấy ô nhập tên ('newDisplayName') trên UpdateDisplayNameScreen.")
-            input_pt = _center(node_info[0])
-            btn_next = _find_node_by_labels(xml, ("Tiếp tục",), exact=True, min_y=900)
-            if not btn_next:
-                raise MuMuError("Không tìm thấy nút 'Tiếp tục' trên UpdateDisplayNameScreen.")
-            next_pt = btn_next[0]
-
-            self.mumu.adb_tap(serial, input_pt[0], input_pt[1])
-            time.sleep(0.25)
-            self.mumu.input_unicode_text(inst, name)
-            time.sleep(0.35)
-            # Hide keyboard cleanly (full Activity, NOT a bottom sheet)
-            self.mumu._adb(["shell", "input", "keyevent", "111"], serial=serial)
-            time.sleep(0.25)
-            self.mumu.adb_tap(serial, next_pt[0], next_pt[1])
+            in_res = self.ui.input_text_safe(
+                inst,
+                "onboarding.display_name",
+                name,
+                input_mode="unicode",
+                clear_first=False,
+                timeout=5.0,
+                allow_ratio_fallback=False,
+                hide_keyboard=True,
+            )
+            if not in_res.ok:
+                raise MuMuError(in_res.message or "Không tìm thấy ô nhập tên ('newDisplayName') trên UpdateDisplayNameScreen.")
+            next_res = self.ui.wait_and_click(
+                inst,
+                "onboarding.continue",
+                timeout=5.0,
+                allow_ratio_fallback=False,
+            )
+            if not next_res.ok:
+                raise MuMuError(next_res.message or "Không tìm thấy nút 'Tiếp tục' trên UpdateDisplayNameScreen.")
             parts.append(f"Đặt tên='{name}' → Tiếp tục")
 
             # Wait for NewsfeedScreen transition after submitting display name
@@ -778,6 +830,8 @@ class VBAPSmartMacro:
         self.mumu.adb_tap(serial, btn_gal[0][0], btn_gal[0][1])
 
         # 3. Wait for gallery grid & select a photo tile
+        w, h = self.mumu.get_screen_size(serial)
+        gal_cfg = self.ui.selectors.region("gallery_tile")
         deadline = time.monotonic() + 8.0
         tiles: list[tuple[int, int]] = []
         while time.monotonic() < deadline and not tiles:
@@ -785,7 +839,7 @@ class VBAPSmartMacro:
                 return "Đã dừng đổi avatar"
             try:
                 gal_xml = self.mumu.dump_ui_xml(serial, timeout=6)
-                tiles = _find_gallery_tiles(gal_xml)
+                tiles = _find_gallery_tiles(gal_xml, w, h, gal_cfg)
             except Exception:
                 pass
             if not tiles:
@@ -796,7 +850,7 @@ class VBAPSmartMacro:
             if self._dismiss_popups(serial):
                 time.sleep(0.8)
                 gal_xml = self._safe_dump(serial)
-                tiles = _find_gallery_tiles(gal_xml)
+                tiles = _find_gallery_tiles(gal_xml, w, h, gal_cfg)
         if not tiles:
             raise MuMuError("Không tải được lưới ảnh trong thư viện VBAP.")
 
@@ -1102,7 +1156,8 @@ class VBAPSmartMacro:
         ep_xml = self._safe_dump(serial)
 
         if cfg.save_profile:
-            save_btn = _find_node_by_labels(ep_xml, ("Lưu",), exact=True, max_y=180)
+            _w_ep, h_ep = self.mumu.get_screen_size(serial)
+            save_btn = _find_node_by_labels(ep_xml, ("Lưu",), exact=True, max_y=int(round(h_ep * 0.1125)))
             if save_btn:
                 self.mumu.adb_tap(serial, save_btn[0][0], save_btn[0][1])
                 after_act = self._wait_for_activity(
@@ -1174,11 +1229,12 @@ class VBAPSmartMacro:
 
         # 1. Reuse 'Bài viết mới' (or gallery opened from it) if already open; else open composer bar via XML
         w, h = self.mumu.get_screen_size(serial)
+        gal_cfg = self.ui.selectors.region("gallery_tile")
         composer_xml = ""
         composer_opened = False
         gallery_already_open = False
         cur0 = self._safe_dump(serial, retries=2, timeout=7)
-        if _find_gallery_tiles(cur0) and "Gần đây" in cur0:
+        if _find_gallery_tiles(cur0, w, h, gal_cfg) and "Gần đây" in cur0:
             gallery_already_open = True
             composer_opened = True
         elif "design_bottom_sheet" in cur0 and ("Bài viết mới" in cur0 or "Nhập nội dung" in cur0):
@@ -1247,7 +1303,7 @@ class VBAPSmartMacro:
                 return "Đã dừng đăng bài"
             try:
                 gal_xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=1)
-                tiles = _find_gallery_tiles(gal_xml)
+                tiles = _find_gallery_tiles(gal_xml, w, h, gal_cfg)
                 if not tiles and not retried_gal and gal_pt and (time.monotonic() - t_start) >= 2.0 and "Bài viết mới" in gal_xml:
                     retried_gal = True
                     self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
@@ -1422,8 +1478,8 @@ class VBAPSmartMacro:
                 pass
             if attempt >= max_retries:
                 break
-            # Pull-to-refresh on ProfileScreen to force backend corn sync
-            self.mumu.adb_swipe(serial, 450, 620, 450, 1340, 320)
+            # Pull-to-refresh on ProfileScreen to force backend corn sync (ratio-based)
+            self.ui.perform_named_swipe(serial, "profile_refresh", duration_ms=320)
             time.sleep(retry_wait)
         return last_balance
 
@@ -1506,10 +1562,11 @@ class VBAPSmartMacro:
             raise MuMuError("Không mở được màn hình Tìm kiếm (SearchScreen).")
 
         # 1. Focus Search EditText 'Tìm kiếm' strictly via live XML
+        w, h = self.mumu.get_screen_size(serial)
         search_xml = self._safe_dump(serial)
         s_pt = _find_search_input(search_xml)
         if not s_pt:
-            s_node = _find_node_by_labels(search_xml, ("Tìm kiếm",), exact=False, max_y=240)
+            s_node = _find_node_by_labels(search_xml, ("Tìm kiếm",), exact=False, max_y=int(round(h * 0.16)))
             s_pt = s_node[0] if s_node else None
         if not s_pt:
             raise MuMuError("Không tìm thấy ô nhập 'Tìm kiếm' trên màn hình SearchScreen.")
@@ -1521,19 +1578,22 @@ class VBAPSmartMacro:
         self.mumu._adb(["shell", "input", "keyevent", "66"], serial=serial)  # Enter / Search
         time.sleep(0.75)
 
-        # 2. Find matching user row in search results (y >= 300)
+        # 2. Find matching user row in search results
         res_xml = self._safe_dump(serial)
+        min_res_y = int(round(h * 0.18125))
         user_row = _find_node_by_labels(
             res_xml,
             (target,),
             exact=False,
             require_clickable=True,
-            min_y=290,
+            min_y=min_res_y,
+            max_y=h,
         ) or _find_node_by_labels(
             res_xml,
             (target,),
             exact=True,
-            min_y=290,
+            min_y=min_res_y,
+            max_y=h,
         )
         if not user_row:
             raise MuMuError(f"Không tìm thấy người dùng '{target}' trong kết quả tìm kiếm.")
@@ -1545,13 +1605,14 @@ class VBAPSmartMacro:
             raise MuMuError(f"Không mở được trang cá nhân của '{target}' (đang ở: {prof_act}).")
         time.sleep(0.45)
 
-        # 4. Scroll down until 'Tặng bắp' button of the newest post appears in safe middle zone (250..1450)
+        # 4. Scroll down until 'Tặng bắp' button of the newest post appears in safe middle zone
+        corn_cfg = self.ui.selectors.region("corn_bar")
         corn_pt: tuple[int, int] | None = None
         before_count: int | None = None
         for _ in range(7):
             if stop_check and stop_check():
                 return "Đã dừng trước khi thả bắp"
-            self.mumu.adb_swipe(serial, 450, 1280, 450, 460, 280)
+            self.ui.perform_named_swipe(serial, "user_post_scroll", duration_ms=280)
             time.sleep(0.42)
             try:
                 p_xml = self.mumu.dump_ui_xml(serial, timeout=6)
@@ -1560,12 +1621,12 @@ class VBAPSmartMacro:
                     ("Tặng bắp",),
                     exact=True,
                     require_clickable=True,
-                    min_y=220,
-                    max_y=1460,
+                    min_y=int(round(h * 0.1375)),
+                    max_y=int(round(h * 0.9125)),
                 )
                 if hit:
                     corn_pt = hit[0]
-                    before_count = _read_post_corn_count(p_xml, corn_pt[1])
+                    before_count = _read_post_corn_count(p_xml, corn_pt[1], w, h, corn_cfg)
                     break
             except Exception:
                 pass
@@ -1589,8 +1650,8 @@ class VBAPSmartMacro:
                     return f"Đã thả {tier} bắp cho '{target}'"
 
                 low_after = after_xml.lower()
-                saw_error = any(w in low_after for w in insufficient_words)
-                after_count = _read_post_corn_count(after_xml, corn_pt[1])
+                saw_error = any(w_err in low_after for w_err in insufficient_words)
+                after_count = _read_post_corn_count(after_xml, corn_pt[1], w, h, corn_cfg)
 
                 # Dismiss any alert dialog ('OK'/'Đóng') before retrying
                 if saw_error:
@@ -1650,11 +1711,12 @@ class VBAPSmartMacro:
             time.sleep(0.45)
 
         act = _activity_name(self.mumu.get_current_focus(serial))
+        _w, h = self.mumu.get_screen_size(serial)
         if act == "ProfileSettingScreen":
             # 2. Scroll to bottom and tap 'Đăng xuất'
             logout_hit = None
             for _ in range(3):
-                self.mumu.adb_swipe(serial, 450, 1380, 450, 220, 240)
+                self.ui.perform_named_swipe(serial, "settings_logout_scroll", duration_ms=240)
                 time.sleep(0.35)
                 try:
                     s_xml = self.mumu.dump_ui_xml(serial, timeout=6)
@@ -1663,7 +1725,8 @@ class VBAPSmartMacro:
                         ("Đăng xuất",),
                         exact=True,
                         require_clickable=True,
-                        min_y=400,
+                        min_y=int(round(h * 0.25)),
+                        max_y=h,
                     )
                     if logout_hit:
                         break
@@ -1680,7 +1743,8 @@ class VBAPSmartMacro:
                 ("Đăng xuất",),
                 timeout=6.0,
                 require_clickable=True,
-                min_y=900,
+                min_y=int(round(h * 0.5625)),
+                max_y=h,
                 stop_check=stop_check,
             )
             if not confirm_hit:
@@ -1700,8 +1764,9 @@ class VBAPSmartMacro:
                 ("Vào làng",),
                 timeout=8.0,
                 require_clickable=True,
+                max_y=h,
                 stop_check=stop_check,
-            ) or self._wait_for_label(serial, ("Vào làng",), timeout=3.0, stop_check=stop_check)
+            ) or self._wait_for_label(serial, ("Vào làng",), timeout=3.0, max_y=h, stop_check=stop_check)
             if not village_hit:
                 raise MuMuError("Không tìm thấy nút 'Vào làng' trên màn hình Onboarding.")
             self.mumu.adb_tap(serial, village_hit[0][0], village_hit[0][1])
@@ -1719,9 +1784,10 @@ class VBAPSmartMacro:
                 ("Đăng ký", "Tạo tài khoản"),
                 timeout=8.0,
                 require_clickable=True,
-                min_y=800,
+                min_y=int(round(h * 0.5)),
+                max_y=h,
                 stop_check=stop_check,
-            ) or self._wait_for_label(serial, ("Đăng ký", "Tạo tài khoản"), timeout=3.0, min_y=800, stop_check=stop_check)
+            ) or self._wait_for_label(serial, ("Đăng ký", "Tạo tài khoản"), timeout=3.0, min_y=int(round(h * 0.5)), max_y=h, stop_check=stop_check)
             if not reg_hit:
                 raise MuMuError("Không tìm thấy nút 'Đăng ký' / 'Tạo tài khoản' trên màn hình Login.")
             self.mumu.adb_tap(serial, reg_hit[0][0], reg_hit[0][1])
@@ -1756,48 +1822,55 @@ class VBAPSmartMacro:
         self.mumu.connect(inst)
         results: list[str] = []
 
-        if on_step:
-            on_step("Smart Macro [1/6]: Đặt tên & bỏ qua menu hồ sơ...")
-        results.append(self.complete_display_name_onboarding(inst, cfg, stop_check=stop_check))
-
-        if stop_check and stop_check():
-            return "Đã dừng Smart Macro"
-
-        if cfg.change_avatar:
+        try:
             if on_step:
-                on_step("Smart Macro [2/6]: Đang đổi ảnh đại diện...")
-            results.append(self.change_avatar(inst, cfg, stop_check=stop_check))
+                on_step("Smart Macro [1/6]: Đặt tên & bỏ qua menu hồ sơ...")
+            results.append(self.complete_display_name_onboarding(inst, cfg, stop_check=stop_check))
 
-        if stop_check and stop_check():
-            return "Đã dừng Smart Macro"
+            if stop_check and stop_check():
+                return "Đã dừng Smart Macro"
 
-        if cfg.company.strip() or cfg.location.strip():
-            if on_step:
-                on_step("Smart Macro [3/6]: Chọn doanh nghiệp, địa điểm & Lưu...")
-            results.append(self.update_company_and_location(inst, cfg, stop_check=stop_check))
+            if cfg.change_avatar:
+                if on_step:
+                    on_step("Smart Macro [2/6]: Đang đổi ảnh đại diện...")
+                results.append(self.change_avatar(inst, cfg, stop_check=stop_check))
 
-        if stop_check and stop_check():
-            return "Đã dừng Smart Macro"
+            if stop_check and stop_check():
+                return "Đã dừng Smart Macro"
 
-        if cfg.create_post and cfg.post_text.strip():
-            if on_step:
-                on_step(f"Smart Macro [4/6]: Đăng bài + ảnh #{cfg.post_image_number}...")
-            results.append(self.create_post(inst, cfg, stop_check=stop_check))
+            if cfg.company.strip() or cfg.location.strip():
+                if on_step:
+                    on_step("Smart Macro [3/6]: Chọn doanh nghiệp, địa điểm & Lưu...")
+                results.append(self.update_company_and_location(inst, cfg, stop_check=stop_check))
 
-        if stop_check and stop_check():
-            return "Đã dừng Smart Macro"
+            if stop_check and stop_check():
+                return "Đã dừng Smart Macro"
 
-        if cfg.drop_corn and cfg.target_user.strip():
-            if on_step:
-                on_step(f"Smart Macro [5/6]: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
-            results.append(self.drop_corn_on_user(inst, cfg, stop_check=stop_check))
+            if cfg.create_post and cfg.post_text.strip():
+                if on_step:
+                    on_step(f"Smart Macro [4/6]: Đăng bài + ảnh #{cfg.post_image_number}...")
+                results.append(self.create_post(inst, cfg, stop_check=stop_check))
 
-        if stop_check and stop_check():
-            return "Đã dừng Smart Macro"
+            if stop_check and stop_check():
+                return "Đã dừng Smart Macro"
 
-        if cfg.logout_and_recreate:
-            if on_step:
-                on_step("Smart Macro [6/6]: Đăng xuất → Vào làng → Tạo tài khoản...")
-            results.append(self.logout_and_open_register(inst, stop_check=stop_check))
+            if cfg.drop_corn and cfg.target_user.strip():
+                if on_step:
+                    on_step(f"Smart Macro [5/6]: Tìm '{cfg.target_user}' & thả {cfg.corn_amount} bắp...")
+                results.append(self.drop_corn_on_user(inst, cfg, stop_check=stop_check))
+
+            if stop_check and stop_check():
+                return "Đã dừng Smart Macro"
+
+            if cfg.logout_and_recreate:
+                if on_step:
+                    on_step("Smart Macro [6/6]: Đăng xuất → Vào làng → Tạo tài khoản...")
+                results.append(self.logout_and_open_register(inst, stop_check=stop_check))
+        except MuMuError as exc:
+            # Capture screenshot + XML dump ONLY on failure into logs/errors/
+            artifacts = self.ui.capture_error_artifacts(inst.serial, f"smart_macro_{inst.name}")
+            if artifacts:
+                raise MuMuError(f"{exc} (Đã lưu log lỗi: {', '.join(artifacts.values())})") from exc
+            raise
 
         return " | ".join(results) if results else "Smart Macro hoàn tất"

@@ -36,10 +36,10 @@ class MmorInfo:
 class MmorStep:
     at_ms: int
     kind: str  # "tap" | "swipe" | "text" | "backspace"
-    x1: int = 0
-    y1: int = 0
-    x2: int = 0
-    y2: int = 0
+    rx1: float = 0.0
+    ry1: float = 0.0
+    rx2: float = 0.0
+    ry2: float = 0.0
     duration_ms: int = 0
     text: str = ""
     count: int = 1
@@ -63,13 +63,13 @@ def parse_mmor_file(path: Path) -> tuple[MmorInfo, list[MmorStep]]:
 
     raw = json.loads(path.read_text(encoding="utf-8"))
     info_raw = raw.get("info") or {}
-    res_x = int(info_raw.get("resolution_x") or 900)
-    res_y = int(info_raw.get("resolution_y") or 1600)
+    res_x = int(info_raw.get("resolution_x") or 0)
+    res_y = int(info_raw.get("resolution_y") or 0)
     total_ms = int(info_raw.get("total_running_time") or 0)
     actions = raw.get("actions") or []
 
-    # Active fingers: fid -> [start_ms, x0, y0, last_x, last_y]
-    active: dict[str, list[int]] = {}
+    # Active fingers: fid -> [start_ms, rx0, ry0, last_rx, last_ry]
+    active: dict[str, list[float]] = {}
     raw_steps: list[MmorStep] = []
     cur_ms = 0
 
@@ -82,29 +82,29 @@ def parse_mmor_file(path: Path) -> tuple[MmorInfo, list[MmorStep]]:
         if atype == "touch":
             m = _PRESS_REL_RE.match(data)
             if m:
-                px = int(round(float(m.group(1)) * res_x))
-                py = int(round(float(m.group(2)) * res_y))
+                rx = max(0.0, min(1.0, float(m.group(1))))
+                ry = max(0.0, min(1.0, float(m.group(2))))
                 if fid not in active:
-                    active[fid] = [cur_ms, px, py, px, py]
+                    active[fid] = [float(cur_ms), rx, ry, rx, ry]
                 else:
-                    active[fid][3] = px
-                    active[fid][4] = py
+                    active[fid][3] = rx
+                    active[fid][4] = ry
             elif data == "release":
                 if fid in active:
-                    start_ms, x0, y0, x1, y1 = active.pop(fid)
-                    dur = max(50, cur_ms - start_ms)
-                    dist = math.hypot(x1 - x0, y1 - y0)
-                    if dist <= 18 and dur < 350:
-                        raw_steps.append(MmorStep(at_ms=start_ms, kind="tap", x1=x0, y1=y0))
+                    start_ms, rx0, ry0, rx1, ry1 = active.pop(fid)
+                    dur = max(50, int(cur_ms - start_ms))
+                    rel_dist = math.hypot(rx1 - rx0, ry1 - ry0)
+                    if rel_dist <= 0.015 and dur < 350:
+                        raw_steps.append(MmorStep(at_ms=int(start_ms), kind="tap", rx1=rx0, ry1=ry0))
                     else:
                         raw_steps.append(
                             MmorStep(
-                                at_ms=start_ms,
+                                at_ms=int(start_ms),
                                 kind="swipe",
-                                x1=x0,
-                                y1=y0,
-                                x2=x1,
-                                y2=y1,
+                                rx1=rx0,
+                                ry1=ry0,
+                                rx2=rx1,
+                                ry2=ry1,
                                 duration_ms=min(dur, 2500),
                             )
                         )
@@ -117,12 +117,12 @@ def parse_mmor_file(path: Path) -> tuple[MmorInfo, list[MmorStep]]:
                 raw_steps.append(MmorStep(at_ms=cur_ms, kind="backspace", count=1))
 
     # Flush any un-released fingers
-    for start_ms, x0, y0, x1, y1 in active.values():
-        dist = math.hypot(x1 - x0, y1 - y0)
-        if dist <= 18:
-            raw_steps.append(MmorStep(at_ms=start_ms, kind="tap", x1=x0, y1=y0))
+    for start_ms, rx0, ry0, rx1, ry1 in active.values():
+        rel_dist = math.hypot(rx1 - rx0, ry1 - ry0)
+        if rel_dist <= 0.015:
+            raw_steps.append(MmorStep(at_ms=int(start_ms), kind="tap", rx1=rx0, ry1=ry0))
         else:
-            raw_steps.append(MmorStep(at_ms=start_ms, kind="swipe", x1=x0, y1=y0, x2=x1, y2=y1, duration_ms=300))
+            raw_steps.append(MmorStep(at_ms=int(start_ms), kind="swipe", rx1=rx0, ry1=ry0, rx2=rx1, ry2=ry1, duration_ms=300))
 
     raw_steps.sort(key=lambda s: s.at_ms)
 
@@ -193,6 +193,8 @@ class MmorPlayer:
             return f"File {info.name} không có bước nào."
 
         self.mumu.connect(instance)
+        # Scale relative coordinates dynamically against live internal Android `wm size`
+        live_w, live_h = self.mumu.get_screen_size(instance.serial)
         speed = max(0.25, min(5.0, float(speed)))
         prev_ms = 0
         total = len(steps)
@@ -210,10 +212,16 @@ class MmorPlayer:
                 on_progress(idx, total, step)
 
             if step.kind == "tap":
-                self.mumu.adb_tap(instance.serial, step.x1, step.y1)
+                px = max(0, min(live_w - 1, int(round(step.rx1 * live_w))))
+                py = max(0, min(live_h - 1, int(round(step.ry1 * live_h))))
+                self.mumu.adb_tap(instance.serial, px, py)
             elif step.kind == "swipe":
+                x1 = max(0, min(live_w - 1, int(round(step.rx1 * live_w))))
+                y1 = max(0, min(live_h - 1, int(round(step.ry1 * live_h))))
+                x2 = max(0, min(live_w - 1, int(round(step.rx2 * live_w))))
+                y2 = max(0, min(live_h - 1, int(round(step.ry2 * live_h))))
                 dur = max(60, int(step.duration_ms / speed))
-                self.mumu.adb_swipe(instance.serial, step.x1, step.y1, step.x2, step.y2, dur)
+                self.mumu.adb_swipe(instance.serial, x1, y1, x2, y2, dur)
             elif step.kind == "backspace":
                 self.mumu.adb_backspaces(instance.serial, step.count)
             elif step.kind == "text":
