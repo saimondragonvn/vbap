@@ -131,6 +131,12 @@ class TestUIActionsAndSelectors(unittest.TestCase):
             for v in coords:
                 self.assertTrue(0.0 <= float(v) <= 1.0, f"{swipe_name}: {v}")
         self.assertTrue(store.selectors_for("register.submit"))
+        # Verify post.publish enforces BOTH clickable=True and enabled=True (caught live on vbap1!)
+        pub_sels = store.selectors_for("post.publish")
+        self.assertEqual(pub_sels, [{"description": "Đăng", "clickable": True, "enabled": True}])
+        # Verify bottom nav tabs prioritize content-desc over text (avoids 2.7-5.1s miss delay!)
+        self.assertIn("description", store.selectors_for("nav.home_tab")[0])
+        self.assertIn("description", store.selectors_for("nav.profile_tab")[0])
 
     def test_02_ratio_scaling_is_resolution_independent(self) -> None:
         mumu_1080 = FakeMuMuController(screen_size=(1080, 2400))
@@ -200,6 +206,16 @@ class TestUIActionsAndSelectors(unittest.TestCase):
         player = MmorPlayer(mumu)
         player.play(self.inst, mmor_file, speed=5.0)
         self.assertEqual(mumu.taps, [(360, 320)])
+
+    def test_07_wait_screen_ready_and_enabled_selector_filter(self) -> None:
+        disabled_el = FakeU2Element({"left": 746, "top": 104, "right": 868, "bottom": 200}, desc="Đăng", clickable=True)
+        disabled_el.info["enabled"] = False
+        mumu = FakeMuMuController(screen_size=(900, 1600), u2_dev=FakeU2Device({"text:Đăng": disabled_el}))
+        ui = UIActions(mumu, error_log_dir=self.tmp_dir / "errors")
+
+        self.assertIsNone(ui.find_element(self.inst.serial, [{"text": "Đăng", "enabled": True}], timeout=0.0))
+        act = ui.wait_screen_ready(self.inst.serial, ("UserProfileScreen", "NewsfeedScreen"), timeout=0.5)
+        self.assertEqual(act, "UserProfileScreen")
 
 
 if __name__ == "__main__":

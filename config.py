@@ -102,7 +102,7 @@ class AppConfig:
     default_mmor_script: str = "VBAP(1).mmor"
     default_company: str = "Doanh Nghiệp Khác"
     default_location: str = "Hà Nội"
-    default_target_user: str = "giahoai"
+    default_target_user: str = "giahoaino1"
     default_corn_amount: int = 20
     otp_timeout_seconds: int = 180
     poll_interval_seconds: float = 4.0
@@ -141,7 +141,7 @@ def load_config() -> AppConfig:
     default_mmor_script = os.getenv("MUMU_DEFAULT_MMOR", "VBAP(1).mmor").strip()
     default_company = os.getenv("VBAP_DEFAULT_COMPANY", "Doanh Nghiệp Khác").strip()
     default_location = os.getenv("VBAP_DEFAULT_LOCATION", "Hà Nội").strip()
-    default_target_user = os.getenv("VBAP_TARGET_USER", "giahoai").strip()
+    default_target_user = os.getenv("VBAP_TARGET_USER", "giahoaino1").strip()
     default_corn_amount = _parse_int_env("VBAP_CORN_AMOUNT", 20, minimum=1)
     otp_timeout_seconds = _parse_int_env("OTP_TIMEOUT_SECONDS", 180, minimum=10)
     poll_interval_seconds = _parse_float_env("POLL_INTERVAL_SECONDS", 4.0, minimum=0.5)

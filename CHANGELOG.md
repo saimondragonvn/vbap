@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.14.0] — 2026-12-24 12:46:29
+- **Release**: `v1.14.0 — Live-verify-all-11-vbap-screens-on (2026-12-24)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.13.0`)
+- **Summary**: Live-verify all 11 VBAP screens on vbap1, switch to 100% XML selectors (zero screencap loops!), fix post.publish enabled=true and sticky Profile '...' icon, update target_user to giahoaino1, add wait_screen_ready/safe_input_text, 18 unit tests pass
+- **Diff Stat**: `5 files changed, 256 insertions(+), 335 deletions(-)`
+- **Key Files**:
+- ~ `config.py` (modified)
+- ~ `config/selectors.json` (modified)
+- ~ `core/ui_actions.py` (modified)
+- ~ `tests/test_ui_actions.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.13.0] — 2026-12-24 12:32:48
 - **Release**: `v1.13.0 — Upgrade-window-independent-ui-action-layer-core (2026-12-24)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.12.0`)

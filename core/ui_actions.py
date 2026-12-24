@@ -235,6 +235,8 @@ class UIActions:
                             info = el.info or {}
                             if require_clickable and not info.get("clickable", False):
                                 continue
+                            if "enabled" in spec and bool(info.get("enabled", True)) != bool(spec["enabled"]):
+                                continue
                             rect = _bounds_to_rect(info.get("bounds"))
                             if not rect:
                                 continue
@@ -256,6 +258,8 @@ class UIActions:
                         inst_obj = obj[idx] if count > 1 else obj
                         info = inst_obj.info or {}
                         if require_clickable and not info.get("clickable", False):
+                            continue
+                        if "enabled" in spec and bool(info.get("enabled", True)) != bool(spec["enabled"]):
                             continue
                         rect = _bounds_to_rect(info.get("bounds"))
                         if not rect:
@@ -475,6 +479,42 @@ class UIActions:
             retries=retries,
             **kwargs,
         )
+
+    def safe_input_text(
+        self,
+        instance: MuMuInstance,
+        selector_key_or_spec: str | dict[str, Any] | list[dict[str, Any]],
+        text: str,
+        **kwargs: Any,
+    ) -> ActionResult:
+        """Alias of `input_text_safe` matching standard automation naming."""
+        return self.input_text_safe(instance, selector_key_or_spec, text, **kwargs)
+
+    def wait_screen_ready(
+        self,
+        serial: str,
+        activities: str | tuple[str, ...],
+        *,
+        timeout: float = 10.0,
+        poll_interval: float = 0.2,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> str:
+        """Poll current Android Activity name via persistent u2 until one of `activities` is focused."""
+        targets = (activities,) if isinstance(activities, str) else tuple(activities)
+        deadline = time.monotonic() + max(0.2, float(timeout))
+        last_act = ""
+        while True:
+            if stop_check and stop_check():
+                return last_act
+            focus = self.mumu.get_current_focus(serial)
+            if focus and "/" in focus:
+                last_act = focus.split("/")[-1].strip().rstrip("}").split()[-1].split(".")[-1]
+            if last_act in targets:
+                return last_act
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return last_act
+            time.sleep(min(poll_interval, remaining))
 
     def input_text_safe(
         self,

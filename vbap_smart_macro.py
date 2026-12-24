@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import random
 import re
-import struct
-import subprocess
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -38,7 +36,7 @@ class SmartMacroConfig:
     post_text: str = ""
     post_image_number: int = 5  # 1-based gallery photo index (5 = ảnh số 5)
     drop_corn: bool = True
-    target_user: str = "giahoai"
+    target_user: str = "giahoaino1"
     corn_amount: int = 20  # 5 | 10 | 20 | 50 | 100
     logout_and_recreate: bool = True
 
@@ -453,175 +451,96 @@ class VBAPSmartMacro:
             raise MuMuError("Không tìm thấy nút Quay lại trên màn hình.")
 
     def _tap_bottom_tab(self, serial: str, which: str) -> None:
-        """Tap 'home' or 'profile' tab using live full XML (returns exact tab labels in ~0.1-0.5s via u2)."""
+        """Tap 'home' or 'profile' tab via verified `content-desc` selector in `config/selectors.json`."""
+        key = "nav.home_tab" if which == "home" else "nav.profile_tab"
+        hit = self.ui.find_element(serial, key, timeout=2.5)
+        if hit is not None:
+            self.mumu.adb_tap(serial, hit[1][0], hit[1][1])
+            return
         w, h = self.mumu.get_screen_size(serial)
         try:
-            xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=2, compressed=False)
+            xml = self.mumu.dump_ui_xml(serial, timeout=5, retries=1, compressed=False)
             pt = _find_bottom_tab_point(xml, which, w, h)
             if pt:
                 self.mumu.adb_tap(serial, pt[0], pt[1])
                 return
         except Exception:
             pass
-        # Last resort only when RN Newsfeed overlays omit the tab bar from AccessibilityNodeInfo
-        fb_key = "nav.home_tab" if which == "home" else "nav.profile_tab"
-        fb = self.ui.selectors.fallback_ratio(fb_key)
+        fb = self.ui.selectors.fallback_ratio(key)
         if fb:
             self.ui.tap_ratio(serial, fb[0], fb[1])
             return
-        raise MuMuError(f"Không tìm thấy tab '{which}' và thiếu fallback_ratio '{fb_key}'.")
+        raise MuMuError(f"Không tìm thấy tab '{which}' và thiếu fallback_ratio '{key}'.")
 
     def _tap_profile_menu_button(self, serial: str, timeout: float = 5.0) -> None:
-        """Locate and tap the '...' settings menu icon on ProfileScreen via live full XML (waits & scrolls up if needed)."""
+        """
+        Locate and tap the '...' settings icon on ProfileScreen.
+        Matches the rightmost square clickable ViewGroup with empty content-desc
+        so it works BOTH on the full header (y~566) AND sticky scrolled header (y~103)
+        without accidentally clicking tabs like 'Business'.
+        """
         w, h = self.mumu.get_screen_size(serial)
+        cfg = self.ui.selectors.region("profile_settings_icon")
+        min_x = int(round(w * float(cfg.get("min_x_ratio", 0.78))))
+        max_y = int(round(h * float(cfg.get("max_y_ratio", 0.45))))
+        min_sz = int(cfg.get("min_size_px", 20))
+        max_bw = int(round(w * float(cfg.get("max_w_ratio", 0.14))))
+        max_bh = int(round(h * float(cfg.get("max_h_ratio", 0.08))))
+
         deadline = time.monotonic() + timeout
-        scrolled_up = False
         while time.monotonic() < deadline:
             try:
-                xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=1, compressed=False)
-                hit = _find_node_by_labels(
-                    xml,
-                    ("Cài đặt", "Tùy chọn", "Menu", "Khác", "Thêm"),
-                    exact=False,
-                    require_clickable=True,
-                    min_y=int(h * 0.15),
-                    max_y=int(h * 0.50),
-                )
-                if hit:
-                    self.mumu.adb_tap(serial, hit[0][0], hit[0][1])
-                    return
-                pt = _find_clickable_in_rect(
-                    xml,
-                    int(w * 0.78),
-                    int(h * 0.25),
-                    w,
-                    int(h * 0.45),
-                    prefer="right",
-                )
-                if pt:
-                    self.mumu.adb_tap(serial, pt[0], pt[1])
-                    return
-                if not scrolled_up and (deadline - time.monotonic()) < (timeout * 0.55):
-                    scrolled_up = True
-                    self.mumu.adb_swipe(serial, w // 2, int(h * 0.30), w // 2, int(h * 0.80), 250)
-                    time.sleep(0.35)
-                    continue
+                xml = self.mumu.dump_ui_xml(serial, timeout=5, retries=1, compressed=False)
+                root = _parse_xml(xml)
+                if root is not None:
+                    icons: list[tuple[int, int]] = []
+                    for node in root.iter("node"):
+                        if node.attrib.get("clickable") != "true":
+                            continue
+                        if (node.attrib.get("content-desc") or "").strip():
+                            continue
+                        if (node.attrib.get("text") or "").strip():
+                            continue
+                        rect = _parse_rect(node.attrib.get("bounds", ""))
+                        if not rect:
+                            continue
+                        bw, bh = rect[2] - rect[0], rect[3] - rect[1]
+                        cx, cy = _center(rect)
+                        if cx >= min_x and cy <= max_y and min_sz <= bw <= max_bw and min_sz <= bh <= max_bh:
+                            icons.append((cx, cy))
+                    if icons:
+                        icons.sort(key=lambda pt: pt[0], reverse=True)
+                        self.mumu.adb_tap(serial, icons[0][0], icons[0][1])
+                        return
             except Exception:
                 pass
             time.sleep(0.2)
         raise MuMuError("Không tìm thấy nút menu cài đặt ('...') trên trang Hồ sơ.")
 
     def _dismiss_popups(self, serial: str) -> bool:
-        # 1. Lightweight XML selector check first (zero screenshot memory allocation!)
+        """Dismiss any VBAP overlay ('Bỏ qua', 'Đóng') or system permission dialog via real XML selectors."""
         labels = self.ui.selectors.popup_labels()
-        try:
-            xml = self.mumu.dump_ui_xml(serial, timeout=4, retries=1)
-            _w, h = self.mumu.get_screen_size(serial)
-            hit = _find_node_by_labels(xml, labels, exact=True, min_y=int(round(h * 0.125)), max_y=h)
-            if hit:
-                (x, y), _lbl, _ = hit
-                self.mumu.adb_tap(serial, x, y)
-                time.sleep(0.35)
-                return True
-        except Exception:
-            pass
-        # 2. Single-shot ratio-based RGBA fallback only when animated overlay omitted XML nodes
-        return bool(self._check_and_tap_overlay(serial))
-
-    def _detect_overlay_popup(self, serial: str) -> str | None:
-        """
-        Single-shot resolution-independent raw RGBA classifier for VBAP's animated overlays
-        where Accessibility XML is missing. Coordinates come from `config/selectors.json` ratios
-        and the raw buffer is freed immediately to keep RAM usage low on 8GB PCs.
-        Returns: 'task_complete' | 'complete_profile' | None
-        """
-        raw: bytes = b""
-        try:
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.run(
-                [self.mumu.adb_path, "-s", serial, "exec-out", "screencap"],
-                capture_output=True,
-                timeout=6,
-                creationflags=creationflags,
-            )
-            raw = proc.stdout
-            if proc.returncode != 0 or len(raw) < 16:
-                return None
-            w, h, _fmt = struct.unpack_from("<III", raw, 0)
-            if w <= 0 or h <= 0:
-                return None
-            expected_rgba = w * h * 4
-            if len(raw) == 16 + expected_rgba:
-                hdr = 16
-            elif len(raw) == 12 + expected_rgba:
-                hdr = 12
-            else:
-                return None
-
-            def px_ratio(pt_ratio: list[float] | tuple[float, float]) -> tuple[int, int, int]:
-                x = max(0, min(w - 1, int(round(w * float(pt_ratio[0])))))
-                y = max(0, min(h - 1, int(round(h * float(pt_ratio[1])))))
-                i = hdr + (y * w + x) * 4
-                return raw[i], raw[i + 1], raw[i + 2]
-
-            tc = self.ui.selectors.overlay_probe("task_complete")
-            if tc:
-                tl = px_ratio(tc["corner_left"])
-                tr = px_ratio(tc["corner_right"])
-                p_orange = px_ratio(tc["orange_btn"])
-                p_gray = px_ratio(tc["gray_btn"])
-                if (
-                    max(tl) < 55
-                    and max(tr) < 55
-                    and p_orange[0] > 210
-                    and 75 <= p_orange[1] <= 215
-                    and p_orange[2] < 65
-                    and 45 <= p_gray[0] <= 115
-                    and abs(p_gray[0] - p_gray[2]) < 25
-                ):
-                    return "task_complete"
-
-            cp = self.ui.selectors.overlay_probe("complete_profile")
-            if cp:
-                tl = px_ratio(cp["corner_left"])
-                tr = px_ratio(cp["corner_right"])
-                p_blue = px_ratio(cp["blue_btn"])
-                p_wleft = px_ratio(cp["white_left"])
-                p_wright = px_ratio(cp["white_right"])
-                p_wbelow = px_ratio(cp["white_below"])
-                avg_tl = (tl[0] + tl[1] + tl[2]) / 3.0
-                avg_tr = (tr[0] + tr[1] + tr[2]) / 3.0
-                if (
-                    35 <= avg_tl <= 165
-                    and 35 <= avg_tr <= 165
-                    and p_blue[0] < 120
-                    and 95 <= p_blue[1] <= 200
-                    and p_blue[2] > 200
-                    and min(p_wleft) > 220
-                    and min(p_wright) > 220
-                    and min(p_wbelow) > 220
-                ):
-                    return "complete_profile"
-        except Exception:
-            return None
-        finally:
-            del raw
-        return None
+        specs = [{"description": lbl, "clickable": True, "enabled": True} for lbl in labels] + [
+            {"text": lbl} for lbl in labels
+        ]
+        hit = self.ui.find_element(serial, specs, timeout=0.0)
+        if hit is not None:
+            self.mumu.adb_tap(serial, hit[1][0], hit[1][1])
+            time.sleep(0.3)
+            return True
+        return False
 
     def _check_and_tap_overlay(self, serial: str) -> str | None:
-        kind = self._detect_overlay_popup(serial)
-        if kind in ("task_complete", "complete_profile"):
-            probe = self.ui.selectors.overlay_probe(kind) or {}
-            ratio = probe.get("dismiss_ratio")
-            if isinstance(ratio, (list, tuple)) and len(ratio) == 2:
-                self.ui.tap_ratio(serial, float(ratio[0]), float(ratio[1]))
-            else:
-                fb_key = "overlay.task_complete_dismiss" if kind == "task_complete" else "overlay.complete_profile_skip"
-                fb = self.ui.selectors.fallback_ratio(fb_key)
-                if fb:
-                    self.ui.tap_ratio(serial, fb[0], fb[1])
-            time.sleep(0.55)
-            return kind
+        """Check real XML selectors for 'Hoàn thiện hồ sơ' ('Bỏ qua') and 'Chúc mừng!' ('Đóng') — zero screencap."""
+        for key, kind in (
+            ("overlay.complete_profile_skip", "complete_profile"),
+            ("overlay.task_complete_dismiss", "task_complete"),
+        ):
+            hit = self.ui.find_element(serial, key, timeout=0.0)
+            if hit is not None:
+                self.mumu.adb_tap(serial, hit[1][0], hit[1][1])
+                time.sleep(0.4)
+                return kind
         return None
 
     def dismiss_overlay_popups(
@@ -629,41 +548,19 @@ class VBAPSmartMacro:
         serial: str,
         max_wait: float = 2.8,
         stop_check: Callable[[], bool] | None = None,
-        rgba_poll_interval: float = 0.9,
     ) -> list[str]:
-        """
-        RAM-conscious popup dismissal at transition checkpoints:
-        - Checks lightweight XML selectors first (no screenshot allocation).
-        - Throttles raw RGBA screencap fallback to >= 0.9s intervals (5x less CPU/RAM than 0.18s loops).
-        """
+        """Pure selector-based popup dismissal (0 MB screenshot overhead during normal execution)."""
         dismissed: list[str] = []
         deadline = time.monotonic() + max_wait
-        next_rgba_at = 0.0
-        labels = ("Bỏ qua", "Đóng", "Để sau", "Đã hiểu")
         while time.monotonic() < deadline:
             if stop_check and stop_check():
                 break
-            # Fast XML check first (~40ms, ~35KB)
-            try:
-                hit = self.ui.find_element(serial, [{"text": l} for l in labels] + [{"description": l} for l in labels], timeout=0.0)
-                if hit is not None:
-                    _el, pt, lbl, _is_x = hit
-                    self.mumu.adb_tap(serial, pt[0], pt[1])
-                    dismissed.append(f"xml:{lbl}")
-                    deadline = max(deadline, time.monotonic() + 0.7)
-                    time.sleep(0.35)
-                    continue
-            except Exception:
-                pass
-            now = time.monotonic()
-            if now >= next_rgba_at:
-                kind = self._check_and_tap_overlay(serial)
-                next_rgba_at = time.monotonic() + max(0.5, float(rgba_poll_interval))
-                if kind:
-                    dismissed.append(kind)
-                    deadline = max(deadline, time.monotonic() + 0.8)
-                    continue
-            time.sleep(0.25)
+            kind = self._check_and_tap_overlay(serial)
+            if kind:
+                dismissed.append(kind)
+                deadline = max(deadline, time.monotonic() + 0.7)
+                continue
+            time.sleep(0.22)
         return dismissed
 
     def complete_display_name_onboarding(
@@ -729,15 +626,7 @@ class VBAPSmartMacro:
         timeout: float = 10.0,
         stop_check: Callable[[], bool] | None = None,
     ) -> str:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if stop_check and stop_check():
-                return ""
-            act = _activity_name(self.mumu.get_current_focus(serial))
-            if act in targets:
-                return act
-            time.sleep(0.15)
-        return _activity_name(self.mumu.get_current_focus(serial))
+        return self.ui.wait_screen_ready(serial, targets, timeout=timeout, stop_check=stop_check)
 
     def _wait_for_label(
         self,
@@ -1320,18 +1209,11 @@ class VBAPSmartMacro:
         self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
         time.sleep(0.3)
 
-        # 4. Wait until 'Thêm' button becomes clickable in live XML
-        add_hit = self._wait_for_label(
-            serial,
-            ("Thêm",),
-            timeout=6.0,
-            require_clickable=True,
-            stop_check=stop_check,
-        )
-        if not add_hit:
+        # 4. Wait until 'Thêm' button becomes clickable & enabled via verified selector
+        add_res = self.ui.wait_and_click(inst, "gallery.add", timeout=6.0, allow_ratio_fallback=False, stop_check=stop_check)
+        if not add_res.ok:
             raise MuMuError("Không thấy nút 'Thêm' sáng lên sau khi chọn ảnh đăng bài.")
-        self.mumu.adb_tap(serial, add_hit[0][0], add_hit[0][1])
-        time.sleep(0.65)
+        time.sleep(0.55)
 
         # 5. Locate actual EditText content box in composer XML and inject Vietnamese text
         # (NEVER call hide_keyboard here — ESC/BACK dismisses the composer bottom sheet!)
@@ -1340,49 +1222,25 @@ class VBAPSmartMacro:
         if not edit_pt:
             raise MuMuError("Không tìm thấy ô nhập nội dung trong khung 'Bài viết mới'.")
         self.mumu.adb_tap(serial, edit_pt[0], edit_pt[1])
-        time.sleep(0.22)
+        time.sleep(0.2)
         self.mumu.input_unicode_text(inst, post_text)
-        # Give app enough time to validate >=60 chars + hashtag + photo so 'Đăng' enables cleanly
-        time.sleep(1.1)
 
         if stop_check and stop_check():
             return "Đã dừng trước khi bấm Đăng"
 
-        # 6. Locate enabled 'Đăng' button from live XML (never blind coordinates)
-        post_hit = self._wait_for_label(
-            serial,
-            ("Đăng",),
-            timeout=5.0,
-            exact=True,
-            require_clickable=True,
-            max_y=int(h * 0.24),
-            stop_check=stop_check,
-        ) or self._wait_for_label(
-            serial,
-            ("Đăng",),
-            timeout=2.0,
-            exact=True,
-            max_y=int(h * 0.24),
+        # 6. Wait strictly until 'Đăng' ViewGroup becomes enabled=true & clickable=true (prevents disabled-text clicks)
+        pub_res = self.ui.wait_and_click(
+            inst,
+            "post.publish",
+            timeout=6.0,
+            allow_ratio_fallback=False,
             stop_check=stop_check,
         )
-        if not post_hit:
-            raise MuMuError("Không tìm thấy nút 'Đăng' trong khung 'Bài viết mới'.")
-        self.mumu.adb_tap(serial, post_hit[0][0], post_hit[0][1])
-        time.sleep(1.4)
-        # If task-complete popup didn't appear and composer still shows 'Bài viết mới', tap fresh 'Đăng' once more
-        if not self._detect_overlay_popup(serial):
-            try:
-                chk_xml = self.mumu.dump_ui_xml(serial, timeout=4, retries=1)
-                if "Bài viết mới" in chk_xml:
-                    retry_hit = _find_node_by_labels(chk_xml, ("Đăng",), exact=True, max_y=int(h * 0.22))
-                    if retry_hit:
-                        self.mumu.adb_tap(serial, retry_hit[0][0], retry_hit[0][1])
-                        time.sleep(1.4)
-            except Exception:
-                pass
+        if not pub_res.ok:
+            raise MuMuError("Không tìm thấy nút 'Đăng' sáng (enabled=true) trong khung 'Bài viết mới'.")
 
-        # 7. Dismiss 'Chúc mừng! Đăng bài lần đầu tiên (+10 bắp)' gray cancel button (450, 1515)
-        dismissed = self.dismiss_overlay_popups(serial, max_wait=2.8, stop_check=stop_check)
+        # 7. Wait for 'Chúc mừng! Đăng bài lần đầu tiên' real XML Button desc='Đóng' and dismiss cleanly
+        dismissed = self.dismiss_overlay_popups(serial, max_wait=4.0, stop_check=stop_check)
         note = f"Đã đăng bài + ảnh #{cfg.post_image_number}"
         if dismissed:
             note += f" | Bỏ qua popup ({', '.join(dismissed)})"
