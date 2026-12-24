@@ -51,6 +51,44 @@ def _resolve_executable(env_value: str, candidates: tuple[str, ...]) -> str:
     return env_value or candidates[0]
 
 
+def _parse_int_env(name: str, default: int, minimum: int = 0) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def _parse_float_env(name: str, default: float, minimum: float = 0.0) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, float(raw))
+    except ValueError:
+        return default
+
+
+def _parse_int_list_env(name: str) -> tuple[int, ...]:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return ()
+    result: list[int] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        try:
+            val = int(token)
+        except ValueError:
+            continue
+        if val > 0 and val not in result:
+            result.append(val)
+    return tuple(result)
+
+
 @dataclass(frozen=True)
 class AppConfig:
     api_key: str
@@ -66,6 +104,14 @@ class AppConfig:
     default_location: str = "Hà Nội"
     default_target_user: str = "giahoai"
     default_corn_amount: int = 20
+    otp_timeout_seconds: int = 180
+    poll_interval_seconds: float = 4.0
+    max_phone_retries: int = 5
+    fallback_service_ids: tuple[int, ...] = ()
+    timeout_switch_threshold: int = 2
+    phone_blacklist_path: str = "data/used_phones.json"
+    phone_blacklist_ttl_seconds: int = 604800
+    otp_log_path: str = "logs/otp_orders.jsonl"
 
     @property
     def masked_api_key(self) -> str:
@@ -96,10 +142,15 @@ def load_config() -> AppConfig:
     default_company = os.getenv("VBAP_DEFAULT_COMPANY", "Doanh Nghiệp Khác").strip()
     default_location = os.getenv("VBAP_DEFAULT_LOCATION", "Hà Nội").strip()
     default_target_user = os.getenv("VBAP_TARGET_USER", "giahoai").strip()
-    try:
-        default_corn_amount = int(os.getenv("VBAP_CORN_AMOUNT", "20").strip())
-    except ValueError:
-        default_corn_amount = 20
+    default_corn_amount = _parse_int_env("VBAP_CORN_AMOUNT", 20, minimum=1)
+    otp_timeout_seconds = _parse_int_env("OTP_TIMEOUT_SECONDS", 180, minimum=10)
+    poll_interval_seconds = _parse_float_env("POLL_INTERVAL_SECONDS", 4.0, minimum=0.5)
+    max_phone_retries = _parse_int_env("MAX_PHONE_RETRIES", 5, minimum=1)
+    fallback_service_ids = _parse_int_list_env("FALLBACK_SERVICE_IDS")
+    timeout_switch_threshold = _parse_int_env("TIMEOUT_SWITCH_THRESHOLD", 2, minimum=1)
+    phone_blacklist_path = os.getenv("PHONE_BLACKLIST_PATH", "data/used_phones.json").strip() or "data/used_phones.json"
+    phone_blacklist_ttl_seconds = _parse_int_env("PHONE_BLACKLIST_TTL_SECONDS", 604800, minimum=0)
+    otp_log_path = os.getenv("OTP_LOG_PATH", "logs/otp_orders.jsonl").strip() or "logs/otp_orders.jsonl"
     return AppConfig(
         api_key=api_key,
         base_url=base_url,
@@ -114,4 +165,12 @@ def load_config() -> AppConfig:
         default_location=default_location,
         default_target_user=default_target_user,
         default_corn_amount=default_corn_amount,
+        otp_timeout_seconds=otp_timeout_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+        max_phone_retries=max_phone_retries,
+        fallback_service_ids=fallback_service_ids,
+        timeout_switch_threshold=timeout_switch_threshold,
+        phone_blacklist_path=phone_blacklist_path,
+        phone_blacklist_ttl_seconds=phone_blacklist_ttl_seconds,
+        otp_log_path=otp_log_path,
     )

@@ -1219,6 +1219,50 @@ class MuMuController:
         # Fallback for plain ASCII
         self._adb(["shell", "input", "text", self._escape_adb_text(text)], serial=instance.serial)
 
+    def check_phone_already_registered(
+        self,
+        instance: MuMuInstance,
+        timeout_seconds: float = 3.5,
+        poll_interval: float = 0.35,
+    ) -> str | None:
+        """
+        Inspect screen right after tapping 'Đăng ký' to detect duplicate-phone warnings.
+        Returns matched reason string if phone is already registered, or None otherwise.
+        Exits early as soon as OTP screen appears or activity leaves RegisterScreen.
+        """
+        duplicate_hints = (
+            "số điện thoại đã tồn tại",
+            "so dien thoai da ton tai",
+            "số điện thoại đã được đăng ký",
+            "so dien thoai da duoc dang ky",
+            "đã được đăng ký",
+            "da duoc dang ky",
+            "số đã đăng ký",
+            "tài khoản đã tồn tại",
+            "tai khoan da ton tai",
+            "sđt đã tồn tại",
+            "already exists",
+            "already registered",
+            "phone has already been taken",
+        )
+        deadline = time.monotonic() + max(0.5, float(timeout_seconds))
+        while time.monotonic() < deadline:
+            try:
+                focus = self.get_current_focus(instance.serial)
+                if focus and "RegisterScreen" not in focus:
+                    return None
+                xml_text = self.dump_ui_xml(instance.serial, timeout=3, retries=1, compressed=True)
+                low_xml = xml_text.lower()
+                if "otp-input-container" in low_xml or "nhập mã xác minh" in low_xml or "gửi lại mã" in low_xml:
+                    return None
+                for hint in duplicate_hints:
+                    if hint in low_xml:
+                        return f"App báo: '{hint}'"
+            except (MuMuError, subprocess.TimeoutExpired):
+                pass
+            time.sleep(poll_interval)
+        return None
+
     def wait_until_otp_confirmed(
         self,
         instance: MuMuInstance,

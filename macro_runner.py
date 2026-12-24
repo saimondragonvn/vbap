@@ -8,7 +8,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from hupsms_client import HupSMSClient, HupSMSError, OrderStatus, RentOrder
+from hupsms_client import (
+    FATAL_API_CODES,
+    HupSMSClient,
+    HupSMSError,
+    OrderStatus,
+    OtpFlowState,
+    OtpOrderLogger,
+    PhoneAlreadyRegisteredError,
+    PhoneBlacklist,
+    RentOrder,
+)
 from mmor_player import MmorPlayer, MmorStep
 from mumu_controller import MuMuController, MuMuError, MuMuInstance, copy_to_windows_clipboard, format_phone_for_input
 from vbap_smart_macro import SmartMacroConfig, VBAPSmartMacro
@@ -49,8 +59,15 @@ class MacroOptions:
     mmor_path: Path | None = None
     mmor_speed: float = 1.0
     mmor_delay_after_otp: float = 0.7
-    poll_interval: float = 1.0
-    max_wait_seconds: int = 240
+    poll_interval: float = 4.0
+    max_wait_seconds: int = 180
+    max_phone_retries: int = 5
+    fallback_service_ids: tuple[int, ...] = ()
+    timeout_switch_threshold: int = 2
+    phone_blacklist_path: str = "data/used_phones.json"
+    phone_blacklist_ttl_seconds: float = 604800.0
+    otp_log_path: str = "logs/otp_orders.jsonl"
+    check_phone_exists_after_submit: bool = True
     rent_stagger_seconds: float = 0.35
     instance_stagger_seconds: float = 0.5
     loops: int = 1
@@ -81,9 +98,32 @@ class MultiMuMuMacroRunner:
         self._rent_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._used_phones: set[str] = set()
+        self._blacklist_cache: dict[str, PhoneBlacklist] = {}
+        self._logger_cache: dict[str, OtpOrderLogger] = {}
         self.states: dict[str, EmulatorJobState] = {}
         self._threads: list[threading.Thread] = []
         self._batch_size: int = 1
+
+    def _get_blacklist(self, options: MacroOptions) -> PhoneBlacklist:
+        key = f"{options.phone_blacklist_path}:{options.phone_blacklist_ttl_seconds}"
+        with self._rent_lock:
+            bl = self._blacklist_cache.get(key)
+            if bl is None:
+                bl = PhoneBlacklist(
+                    path=options.phone_blacklist_path,
+                    default_ttl_seconds=options.phone_blacklist_ttl_seconds,
+                )
+                self._blacklist_cache[key] = bl
+            return bl
+
+    def _get_order_logger(self, options: MacroOptions) -> OtpOrderLogger:
+        key = options.otp_log_path
+        with self._rent_lock:
+            lg = self._logger_cache.get(key)
+            if lg is None:
+                lg = OtpOrderLogger(path=options.otp_log_path)
+                self._logger_cache[key] = lg
+            return lg
 
     def _emit_log(self, msg: str) -> None:
         if self.on_log:
@@ -266,89 +306,185 @@ class MultiMuMuMacroRunner:
             st.note = form_note
             self._emit_log(f"[{inst.name}] {loop_tag}Điền form: {form_note}")
 
-        # 1. Rent unique number
-        st.phase = f"{loop_tag}1. Đang mua số..."
-        self._emit_state(st)
-        order = self._rent_unique_number(inst.name, options)
-        st.order_id = order.order_id
-        st.phone = order.phone
-        st.otp = ""
-        st.price = order.price
-        st.balance_after = order.balance
-
-        # 2. Paste phone into MuMu (do NOT steal foreground wildly in multi-emulator batch)
-        st.phase = f"{loop_tag}2. Đang dán SĐT..."
-        self._emit_state(st)
-        phone_input = format_phone_for_input(order.phone, strip_leading_zero=options.strip_leading_zero)
-        paste_note = self.mumu.paste_text(
-            instance=inst,
-            text=phone_input,
-            mode=options.paste_mode,
-            field_type="phone",
-            clear_first=True,
-            bring_to_front=False,
-            copy_clipboard=False,
-        )
-        st.note = paste_note
-        self._emit_log(f"[{inst.name}] {loop_tag}Dán SĐT [{phone_input}] — {paste_note}")
-
-        # 3. Auto-click 'Đăng ký' button if enabled
-        if options.auto_click_register:
-            st.phase = f"{loop_tag}3. Bấm Đăng ký..."
-            self._emit_state(st)
-            time.sleep(0.4)
-            btn_note = self.mumu.tap_button(
-                instance=inst,
-                button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
-                hide_keyboard=True,
-                min_y=700,
-            )
-            if btn_note:
-                st.note = btn_note
-                self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
-            else:
-                st.note = "Đã dán SĐT (không thấy nút Đăng ký)"
-                self._emit_log(f"[{inst.name}] {loop_tag}Không tìm thấy nút 'Đăng ký' — bạn có thể bấm tay.")
-
+        # 1. Rent unique number + Submit + Poll OTP via fault-tolerant state machine
         if not options.wait_for_otp:
+            st.phase = f"{loop_tag}1. Đang mua số..."
+            self._emit_state(st)
+            order = self._rent_unique_number(inst.name, options)
+            st.order_id = order.order_id
+            st.phone = order.phone
+            st.otp = ""
+            st.price = order.price
+            st.balance_after = order.balance
+
+            st.phase = f"{loop_tag}2. Đang dán SĐT..."
+            self._emit_state(st)
+            phone_input = format_phone_for_input(order.phone, strip_leading_zero=options.strip_leading_zero)
+            paste_note = self.mumu.paste_text(
+                instance=inst,
+                text=phone_input,
+                mode=options.paste_mode,
+                field_type="phone",
+                clear_first=True,
+                bring_to_front=False,
+                copy_clipboard=False,
+            )
+            st.note = paste_note
+            self._emit_log(f"[{inst.name}] {loop_tag}Dán SĐT [{phone_input}] — {paste_note}")
+            if options.auto_click_register:
+                st.phase = f"{loop_tag}3. Bấm Đăng ký..."
+                self._emit_state(st)
+                time.sleep(0.4)
+                btn_note = self.mumu.tap_button(
+                    instance=inst,
+                    button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
+                    hide_keyboard=True,
+                    min_y=700,
+                )
+                if btn_note:
+                    st.note = btn_note
+                    self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
             st.phase = f"{loop_tag}Hoàn tất dán SĐT"
             self._emit_state(st)
             return "OK"
 
-        # 4. Poll OTP independently for this emulator
-        st.phase = f"{loop_tag}4. Chờ mã OTP..."
-        self._emit_state(st)
+        blacklist = self._get_blacklist(options)
+        order_logger = self._get_order_logger(options)
+
+        def _on_rent(order: RentOrder, attempt: int) -> None:
+            with self._rent_lock:
+                self._used_phones.add(order.phone)
+            if order.balance is not None and self.on_balance:
+                self.on_balance(order.balance)
+            st.order_id = order.order_id
+            st.phone = order.phone
+            st.otp = ""
+            st.price = order.price
+            st.balance_after = order.balance
+            self._emit_state(st)
+            self._emit_log(
+                f"[{inst.name}] {loop_tag}Đã mua số riêng (lần {attempt}): {order.phone} "
+                f"(Đơn: {order.order_id}, Giá: {order.price:,}đ)"
+            )
+
+        def _submit_phone_cb(order: RentOrder) -> str:
+            st.phase = f"{loop_tag}2. Đang dán SĐT..."
+            self._emit_state(st)
+            phone_input = format_phone_for_input(order.phone, strip_leading_zero=options.strip_leading_zero)
+            paste_note = self.mumu.paste_text(
+                instance=inst,
+                text=phone_input,
+                mode=options.paste_mode,
+                field_type="phone",
+                clear_first=True,
+                bring_to_front=False,
+                copy_clipboard=False,
+            )
+            st.note = paste_note
+            self._emit_log(f"[{inst.name}] {loop_tag}Dán SĐT [{phone_input}] — {paste_note}")
+            if options.auto_click_register:
+                st.phase = f"{loop_tag}3. Bấm Đăng ký..."
+                self._emit_state(st)
+                time.sleep(0.4)
+                btn_note = self.mumu.tap_button(
+                    instance=inst,
+                    button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
+                    hide_keyboard=True,
+                    min_y=700,
+                )
+                if btn_note:
+                    st.note = btn_note
+                    self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
+                else:
+                    st.note = "Đã dán SĐT (không thấy nút Đăng ký)"
+                    self._emit_log(f"[{inst.name}] {loop_tag}Không tìm thấy nút 'Đăng ký' — bạn có thể bấm tay.")
+                if options.check_phone_exists_after_submit:
+                    dup_reason = self.mumu.check_phone_already_registered(inst, timeout_seconds=3.5)
+                    if dup_reason:
+                        raise PhoneAlreadyRegisteredError(dup_reason)
+            return "OK"
+
+        def _on_flow_state(flow_state: OtpFlowState, msg: str) -> None:
+            phase_labels = {
+                OtpFlowState.RENT_NUMBER: "1. Đang mua số...",
+                OtpFlowState.CHECK_BLACKLIST: "1b. Số trùng blacklist — đổi số...",
+                OtpFlowState.WAIT_OTP: "4. Chờ mã OTP...",
+                OtpFlowState.PHONE_ALREADY_EXISTS: "3b. SĐT đã có TK — hủy & đổi số...",
+                OtpFlowState.OTP_TIMEOUT: "4b. Timeout OTP — hủy & đổi số...",
+                OtpFlowState.ORDER_EXPIRED: "4b. Đơn hết hạn — đổi số...",
+                OtpFlowState.CANCEL_ORDER: "4c. Đang hủy đơn hoàn tiền...",
+                OtpFlowState.SWITCH_SERVICE: "1c. Chuyển service dự phòng...",
+            }
+            if flow_state in phase_labels:
+                st.phase = f"{loop_tag}{phase_labels[flow_state]}"
+                self._emit_state(st)
+            if flow_state not in (OtpFlowState.SUBMIT_PHONE, OtpFlowState.SUCCESS):
+                self._emit_log(f"[{inst.name}] {loop_tag}[{flow_state.value}] {msg}")
 
         def _on_poll(order_st: OrderStatus, attempt: int) -> None:
             if order_st.status == "pending":
                 st.phase = f"{loop_tag}4. Chờ OTP (lần {attempt})..."
                 self._emit_state(st)
 
-        final_status = self.client.wait_for_otp(
-            order_id=order.order_id,
-            poll_interval=options.poll_interval,
-            max_wait_seconds=options.max_wait_seconds,
+        otp_result = self.client.acquire_otp_with_retry(
+            service_id=options.service_id,
+            submit_phone=_submit_phone_cb,
+            network=options.network,
+            prefix=options.prefix,
+            otp_timeout_seconds=options.max_wait_seconds,
+            poll_interval_seconds=options.poll_interval,
+            max_phone_retries=options.max_phone_retries,
+            fallback_service_ids=options.fallback_service_ids,
+            timeout_switch_threshold=options.timeout_switch_threshold,
+            blacklist=blacklist,
+            blacklist_ttl_seconds=options.phone_blacklist_ttl_seconds,
+            order_logger=order_logger,
             stop_check=self._stop_event.is_set,
+            on_state=_on_flow_state,
             on_poll=_on_poll,
+            on_rent=_on_rent,
+            rent_lock=self._rent_lock,
+            rent_stagger_seconds=options.rent_stagger_seconds,
+            cancel_on_stop=False,
         )
 
-        if self._stop_event.is_set():
+        if otp_result.balance_after is not None:
+            st.balance_after = otp_result.balance_after
+            if self.on_balance:
+                self.on_balance(otp_result.balance_after)
+
+        if otp_result.state == OtpFlowState.STOPPED:
             st.phase = f"{loop_tag}Đã dừng chờ"
             st.is_done = True
             self._emit_state(st)
             return "STOPPED"
 
-        if not final_status.otp:
-            st.phase = f"{loop_tag}Kết thúc ({final_status.status})"
-            st.note = "Không nhận được OTP"
+        if not otp_result.success or not otp_result.otp:
+            if otp_result.error_code in FATAL_API_CODES:
+                raise HupSMSError(otp_result.message, code=otp_result.error_code)
+            st.phase = f"{loop_tag}Kết thúc ({otp_result.state.value})"
+            st.note = f"{otp_result.message} | Hoàn: {otp_result.total_refund:,}đ"
             self._emit_state(st)
-            self._emit_log(f"[{inst.name}] {loop_tag}Đơn {order.order_id} kết thúc: {final_status.status}")
+            self._emit_log(
+                f"[{inst.name}] {loop_tag}Không lấy được OTP ({otp_result.error_code or otp_result.state.value}) "
+                f"| Tổng hoàn: {otp_result.total_refund:,}đ"
+            )
             return "NO_OTP"
 
-        st.otp = final_status.otp
+        final_status = otp_result.status
+        assert final_status is not None
+        if otp_result.order is not None:
+            st.order_id = otp_result.order.order_id
+            st.phone = otp_result.order.phone
+            st.price = otp_result.order.price
+        st.otp = otp_result.otp
         if self._batch_size == 1 or not options.auto_paste_otp:
-            copy_to_windows_clipboard(final_status.otp)
-        self._emit_log(f"[{inst.name}] {loop_tag}NHẬN OTP: {final_status.otp} ({final_status.sms_content or ''})")
+            copy_to_windows_clipboard(otp_result.otp)
+        self._emit_log(
+            f"[{inst.name}] {loop_tag}NHẬN OTP: {otp_result.otp} "
+            f"(lần {len(otp_result.attempts)}, hoàn {otp_result.total_refund:,}đ) "
+            f"({final_status.sms_content or ''})"
+        )
         if options.auto_paste_otp:
             st.phase = f"{loop_tag}5. Đang dán OTP..."
             self._emit_state(st)

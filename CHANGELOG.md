@@ -2,6 +2,21 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.12.0] — 2026-12-24 12:24:19
+- **Release**: `v1.12.0 — Rebuild-fault-tolerant-hupsms-otp-client-state (2026-12-24)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.11.2`)
+- **Summary**: Rebuild fault-tolerant HupSMS OTP client (State Machine, timeout 180s + OTP rescue, duplicate phone blacklist, fallback serviceId, RATE_LIMIT/5xx backoff, JSONL reconciliation log, 11 unit tests)
+- **Diff Stat**: `7 files changed, 1453 insertions(+), 112 deletions(-)`
+- **Key Files**:
+- + `tests/` (added)
+- ~ `.gitignore` (modified)
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `gui.py` (modified)
+- ~ `hupsms_client.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.11.2] — 2026-12-23 23:40:37
 - **Release**: `v1.11.2 — Sua-6-loi-thuc-te-tu-buoc (2026-12-23)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.11.1`)

@@ -6,7 +6,9 @@ __pycache__/
 .venv/
 venv/
 logs/
+data/
 *.log
+*.jsonl
 
 # [Stack: Python]
 .pytest_cache/

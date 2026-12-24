@@ -41,6 +41,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--password", type=str, default=None, help="Mật khẩu điền vào form (mặc định lấy từ .env)")
     p.add_argument("--wait-otp", action="store_true", help="Chờ lấy mã OTP sau khi mua số")
     p.add_argument("--auto-paste-otp", action="store_true", help="Tự dán mã OTP vào MuMu khi nhận được")
+    p.add_argument("--otp-timeout", type=int, default=None, help="Ngưỡng timeout chờ OTP tính bằng giây (mặc định từ .env: 180)")
+    p.add_argument("--poll-interval", type=float, default=None, help="Chu kỳ gọi /check tính bằng giây (mặc định từ .env: 4)")
+    p.add_argument("--max-phone-retries", type=int, default=None, help="Số lần đổi số tối đa khi timeout/trùng TK (mặc định từ .env: 5)")
+    p.add_argument("--fallback-services", type=str, default=None, help="Danh sách serviceId dự phòng, VD: 180206,180207")
     p.add_argument("--mmor", type=str, default=None, help="Tên hoặc đường dẫn file macro .mmor (VD: VBAP(1).mmor)")
     p.add_argument("--mmor-speed", type=float, default=1.0, help="Tốc độ chạy macro .mmor (mặc định: 1.0)")
     p.add_argument("--no-mmor", action="store_true", help="Không tự chạy macro .mmor sau khi xác nhận OTP")
@@ -215,6 +219,18 @@ def main() -> int:
                 run_mmor_after_otp=mmor_path is not None and bool(args.mmor),
                 mmor_path=mmor_path,
                 mmor_speed=args.mmor_speed,
+                poll_interval=args.poll_interval if args.poll_interval is not None else cfg.poll_interval_seconds,
+                max_wait_seconds=args.otp_timeout if args.otp_timeout is not None else cfg.otp_timeout_seconds,
+                max_phone_retries=args.max_phone_retries if args.max_phone_retries is not None else cfg.max_phone_retries,
+                fallback_service_ids=(
+                    tuple(int(x.strip()) for x in args.fallback_services.split(",") if x.strip().isdigit())
+                    if args.fallback_services is not None
+                    else cfg.fallback_service_ids
+                ),
+                timeout_switch_threshold=cfg.timeout_switch_threshold,
+                phone_blacklist_path=cfg.phone_blacklist_path,
+                phone_blacklist_ttl_seconds=cfg.phone_blacklist_ttl_seconds,
+                otp_log_path=cfg.otp_log_path,
                 loops=max(1, args.loops),
                 infinite_loop=args.infinite,
                 loop_delay_seconds=max(0.0, args.loop_delay),
