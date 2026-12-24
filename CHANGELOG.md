@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.14.1] — 2026-12-24 12:50:37
+- **Release**: `v1.14.1 — Split-chained-adb-shell-input-in-fill (2026-12-24)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.14.0`)
+- **Summary**: Split chained ADB shell input in fill_register_profile and paste_text into short calls with timeout retry (fixes 15-20s MuMu 12 stalls); live-verified minimized on vbap1 (form+DOB 2.0s, phone 473ms, OTP keyevents 519ms)
+- **Diff Stat**: `1 file changed, 47 insertions(+), 24 deletions(-)`
+- **Key Files**:
+- ~ `mumu_controller.py` (modified)
+
 ## [v1.14.0] — 2026-12-24 12:46:29
 - **Release**: `v1.14.0 — Live-verify-all-11-vbap-screens-on (2026-12-24)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.13.0`)

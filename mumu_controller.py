@@ -242,6 +242,23 @@ class MuMuController:
             else:
                 res = _exec()
         except subprocess.TimeoutExpired as exc:
+            # Retry ONCE on transient ADB timeout for short shell/input/dumpsys/connect calls
+            can_retry_timeout = (
+                _retry
+                and serial
+                and (
+                    args[:1] == ["connect"]
+                    or (args[:1] == ["shell"] and len(args) >= 2 and args[1].startswith(("input", "dumpsys", "wm")))
+                )
+            )
+            if can_retry_timeout:
+                with self._get_serial_lock(serial):
+                    try:
+                        _run_hidden([self.adb_path, "connect", serial], timeout=6)
+                    except Exception:
+                        pass
+                time.sleep(0.25)
+                return self._adb(args, serial=serial, timeout=timeout, _retry=False)
             raise MuMuError(f"ADB timeout ({timeout}s) khi chạy: {' '.join(args)}") from exc
 
         if res.returncode != 0:
@@ -643,19 +660,19 @@ class MuMuController:
             copy_to_windows_clipboard(text)
 
         safe_text = self._escape_adb_text(text)
-        tap_cmd = ""
+        tap_pt: tuple[int, int] | None = None
         needs_clear = clear_first
         branch_note = "Dán trực tiếp vào ô đang chọn (Direct)"
 
         if mode == "auto" and field_type == "otp":
             # Prefer exact resource-id 'otp-input-container' via quick 1-shot compressed dump.
-            # If countdown timer blocks uiautomator idle state, fall back immediately to verified container center.
+            # If countdown timer blocks uiautomator idle state, fall back immediately to configured ratio.
             try:
                 xml_text = self.dump_ui_xml(instance.serial, timeout=3, retries=1, compressed=True)
                 found = self.find_input_field(xml_text, field_type="otp")
                 if found:
                     x, y, label = found
-                    tap_cmd = f"input tap {x} {y}; sleep 0.22; "
+                    tap_pt = (x, y)
                     branch_note = f"Tìm đúng nút [{label}] tại ({x}, {y})"
                 else:
                     raise MuMuError("no otp node")
@@ -664,32 +681,35 @@ class MuMuController:
                 if not fb:
                     self.ui.capture_error_artifacts(instance.serial, "otp_input_missing")
                     raise MuMuError("Không tìm thấy ô OTP và chưa cấu hình fallback_ratio cho 'otp.input'.")
-                cx, cy = self.ui.ratio_to_point(instance.serial, fb[0], fb[1])
-                tap_cmd = f"input tap {cx} {cy}; sleep 0.22; "
-                branch_note = f"Dán OTP nhanh vào otp-input-container ({cx}, {cy}) [ratio {fb[0]:.4f},{fb[1]:.4f}]"
+                tap_pt = self.ui.ratio_to_point(instance.serial, fb[0], fb[1])
+                branch_note = f"Dán OTP nhanh vào otp-input-container {tap_pt} [ratio {fb[0]:.4f},{fb[1]:.4f}]"
         elif mode == "auto":
             xml_text = self.dump_ui_xml(instance.serial, timeout=10, retries=3, compressed=True)
             found = self.find_input_field(xml_text, field_type=field_type)
             if not found:
                 raise MuMuError(f"Không tìm thấy ô nhập '{field_type}' (register-phone) trên màn hình hiện tại.")
             x, y, label = found
-            tap_cmd = f"input tap {x} {y}; sleep 0.22; "
+            tap_pt = (x, y)
             if field_type == "phone":
                 node_info = self._find_node_by_resource_id(xml_text, "register-phone")
                 if node_info and node_info[1].lower().startswith("nhập số"):
                     needs_clear = False
             branch_note = f"Tìm đúng ô [{label}] tại ({x}, {y})"
 
-        clear_cmd = "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; " if needs_clear else ""
+        # Execute tap, clear, and input as SHORT separate ADB calls (avoids MuMu 12 chained-shell 15s stalls!)
+        if tap_pt is not None:
+            self.adb_tap(instance.serial, tap_pt[0], tap_pt[1])
+            time.sleep(0.18)
+        if needs_clear:
+            self.clear_focused_input(instance.serial)
+            time.sleep(0.08)
         # For OTP digits, use hardware numeric keyevents (KEYCODE_0=7 .. KEYCODE_9=16)
         # to bypass SogouIME composition and guarantee ReactEditText receives every digit.
         if field_type == "otp" and re.fullmatch(r"\d{4,8}", text.strip()):
-            keycodes = " ".join(str(7 + int(d)) for d in text.strip())
-            type_cmd = f"input keyevent {keycodes}"
+            keycodes = [str(7 + int(d)) for d in text.strip()]
+            self._adb(["shell", "input", "keyevent"] + keycodes, serial=instance.serial, timeout=8)
         else:
-            type_cmd = f"input text {safe_text}"
-        full_cmd = f"{tap_cmd}{clear_cmd}{type_cmd}"
-        self._adb(["shell", full_cmd], serial=instance.serial)
+            self._adb(["shell", "input", "text", safe_text], serial=instance.serial, timeout=8)
         return branch_note
 
     def is_keyboard_shown(self, serial: str) -> bool:
@@ -1138,8 +1158,8 @@ class MuMuController:
 
         done_parts: list[str] = []
 
-        # 1. Batch Name + Password + Confirm Password FIRST (clean screen, no modal overlay)
-        shell_cmds: list[str] = []
+        # 1. Fill Name + Password + Confirm Password as SHORT individual ADB calls
+        # (prevents giant chained shell strings from hitting MuMu 12 / IME timeouts on 8GB RAM hosts)
         placeholders = {
             "register-fullname": "nhập họ và tên",
             "register-password": "nhập mật khẩu",
@@ -1150,6 +1170,7 @@ class MuMuController:
             ("register-password", password, "MK=OK"),
             ("register-confirm-password", password, "Xác nhận MK=OK"),
         ]
+        typed_any = False
         for rid, val, label in field_plan:
             if not val:
                 continue
@@ -1157,7 +1178,6 @@ class MuMuController:
             if not node_info:
                 continue
             (x1, y1, x2, y2), cur_text = node_info
-            # Skip already-filled password dots or exact matching fullname
             if rid == "register-fullname" and cur_text == val:
                 done_parts.append(f"{label} (giữ)")
                 continue
@@ -1166,16 +1186,19 @@ class MuMuController:
                 continue
             cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
             is_empty = (not cur_text) or (cur_text.strip().lower() == placeholders.get(rid, ""))
-            clear_part = "" if is_empty else "input keyevent 123; input keyevent --longpress 67 67 67 67 67 67 67 67 67 67 67 67; "
-            shell_cmds.append(
-                f"input tap {cx} {cy}; sleep 0.25; {clear_part}input text {self._escape_adb_text(val)}; sleep 0.15"
-            )
+            self.adb_tap(instance.serial, cx, cy)
+            time.sleep(0.16)
+            if not is_empty:
+                self.clear_focused_input(instance.serial)
+                time.sleep(0.08)
+            self._adb(["shell", "input", "text", self._escape_adb_text(val)], serial=instance.serial, timeout=8)
+            time.sleep(0.12)
+            typed_any = True
             done_parts.append(label)
 
-        if shell_cmds:
-            self._adb(["shell", "; ".join(shell_cmds)], serial=instance.serial, timeout=20)
-            # Dismiss keyboard once before opening DatePicker
-            self._adb(["shell", "input keyevent 111; sleep 0.25"], serial=instance.serial)
+        if typed_any:
+            self._adb(["shell", "input", "keyevent", "111"], serial=instance.serial, timeout=6)
+            time.sleep(0.2)
 
         # 2. Fast DOB (<2006) AFTER text fields using FRESH live XML (never stale pre-fill bounds)
         if dob:
