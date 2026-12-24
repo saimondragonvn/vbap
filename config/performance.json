@@ -1,0 +1,17 @@
+{
+  "version": "1.0.0",
+  "note": "Post-OTP speed & exact 20-corn guarantee tuning for 8GB RAM hosts. Does not affect pre-OTP or OTP input logic.",
+  "poll_interval": 0.25,
+  "action_delay": 0.25,
+  "step_timeout": 12.0,
+  "target_amount": 20,
+  "max_retries": 3,
+  "post_otp_delay": 0.15,
+  "otp_confirm_poll_interval": 0.25,
+  "overlay_wait_after_name": 2.5,
+  "overlay_wait_after_task": 2.0,
+  "balance_refresh_wait": 1.0,
+  "long_press_duration_ms": 700,
+  "fast_skip_pre_balance_check": true,
+  "corn_tiers": [100, 50, 20, 10, 5]
+}

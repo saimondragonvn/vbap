@@ -565,17 +565,20 @@ class MultiMuMuMacroRunner:
                 or (options.post_otp_mode == "mmor" and options.run_mmor_after_otp and options.mmor_path)
             )
             if should_post:
+                from vbap_smart_macro import load_perf_config
+
+                perf = load_perf_config()
                 st.phase = f"{loop_tag}6. Xác nhận qua OTP..."
                 self._emit_state(st)
                 ok_otp, confirm_note = self.mumu.wait_until_otp_confirmed(
                     inst,
                     timeout_seconds=18.0,
-                    poll_interval=1.0,
+                    poll_interval=float(perf.get("otp_confirm_poll_interval", 0.25)),
                     stop_check=self._stop_event.is_set,
                 )
                 self._emit_log(f"[{inst.name}] {loop_tag}{confirm_note}")
                 if ok_otp and not self._stop_event.is_set():
-                    time.sleep(options.mmor_delay_after_otp)
+                    time.sleep(float(perf.get("post_otp_delay", options.mmor_delay_after_otp)))
                     if options.post_otp_mode == "smart" and options.smart_macro is not None:
                         smart = VBAPSmartMacro(self.mumu)
 

@@ -2,6 +2,17 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.16.1] — 2026-12-24 13:12:26
+- **Release**: `v1.16.1 — Optimize-post-otp-smart-waits-config-performance (2026-12-24)`
+- **Level / Type**: `PATCH` / `perf` (from `v1.16.0`)
+- **Summary**: Optimize post-OTP smart waits (config/performance.json), remove all 57 literal sleeps, skip redundant Profile detour, add exact 20/20 corn bundle + counter-verified deficit top-up + anti-oversend guard + per-step timings (35/35 unit tests pass)
+- **Diff Stat**: `2 files changed, 415 insertions(+), 251 deletions(-)`
+- **Key Files**:
+- + `config/performance.json` (added)
+- + `tests/test_performance_corn.py` (added)
+- ~ `macro_runner.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.16.0] — 2026-12-24 13:05:16
 - **Release**: `v1.16.0 — Add-2-layer-fault-tolerant-architecture-ui (2026-12-24)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.15.0`)

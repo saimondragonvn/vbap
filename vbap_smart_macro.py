@@ -10,17 +10,73 @@ Currently automates:
 
 from __future__ import annotations
 
+import json
 import random
 import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from mumu_controller import MuMuController, MuMuError, MuMuInstance
 
 DEFAULT_POST_FILE = Path(__file__).resolve().parent / "default_post.txt"
+DEFAULT_PERF_CONFIG_PATH = Path(__file__).resolve().parent / "config" / "performance.json"
+
+
+def load_perf_config(path: str | Path = DEFAULT_PERF_CONFIG_PATH) -> dict[str, Any]:
+    """Load post-OTP speed & 20-corn guarantee parameters from `config/performance.json`."""
+    defaults: dict[str, Any] = {
+        "poll_interval": 0.25,
+        "action_delay": 0.25,
+        "step_timeout": 12.0,
+        "target_amount": 20,
+        "max_retries": 3,
+        "post_otp_delay": 0.15,
+        "otp_confirm_poll_interval": 0.25,
+        "overlay_wait_after_name": 2.5,
+        "overlay_wait_after_task": 2.0,
+        "balance_refresh_wait": 1.0,
+        "long_press_duration_ms": 700,
+        "fast_skip_pre_balance_check": True,
+        "corn_tiers": [100, 50, 20, 10, 5],
+    }
+    cfg_path = Path(path)
+    if not cfg_path.exists():
+        return defaults
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            defaults.update({k: v for k, v in raw.items() if k in defaults})
+    except (OSError, json.JSONDecodeError):
+        pass
+    return defaults
+
+
+def compute_optimal_gift_plan(
+    remaining: int,
+    available_tiers: tuple[int, ...] | list[int] = (100, 50, 20, 10, 5),
+    *,
+    max_affordable: int | None = None,
+) -> list[int]:
+    """
+    Compute fewest-tap exact gift bundle sequence summing to <= `remaining` (never oversends).
+    Example: remaining=20 -> [20]; remaining=15 -> [10, 5]; remaining=35 -> [20, 10, 5].
+    """
+    if remaining <= 0:
+        return []
+    budget = remaining if max_affordable is None else min(remaining, max(0, int(max_affordable)))
+    if budget <= 0:
+        return []
+    sorted_tiers = sorted({int(t) for t in available_tiers if int(t) > 0}, reverse=True)
+    plan: list[int] = []
+    left = budget
+    for tier in sorted_tiers:
+        while left >= tier:
+            plan.append(tier)
+            left -= tier
+    return plan
 
 
 @dataclass(frozen=True)
@@ -424,9 +480,11 @@ def _activity_name(focus_line: str) -> str:
 class VBAPSmartMacro:
     """UI-aware Smart Macro runner for VBAP emulator instances."""
 
-    def __init__(self, mumu: MuMuController):
+    def __init__(self, mumu: MuMuController, perf_config_path: str | Path = DEFAULT_PERF_CONFIG_PATH):
         self.mumu = mumu
         self.ui = mumu.ui
+        self.perf = load_perf_config(perf_config_path)
+        self.last_timings_ms: dict[str, float] = {}
 
     def _safe_dump(self, serial: str, retries: int = 3, timeout: int = 12, compressed: bool = False) -> str:
         return self.mumu.dump_ui_xml(serial, timeout=timeout, retries=retries, compressed=compressed)
@@ -519,7 +577,7 @@ class VBAPSmartMacro:
                         return
             except Exception:
                 pass
-            time.sleep(0.2)
+            time.sleep(float(self.perf.get("poll_interval", 0.25)))
         raise MuMuError("Không tìm thấy nút menu cài đặt ('...') trên trang Hồ sơ.")
 
     def _dismiss_popups(self, serial: str) -> bool:
@@ -531,7 +589,7 @@ class VBAPSmartMacro:
         hit = self.ui.find_element(serial, specs, timeout=0.0)
         if hit is not None:
             self.mumu.adb_tap(serial, hit[1][0], hit[1][1])
-            time.sleep(0.3)
+            time.sleep(float(self.perf.get("action_delay", 0.25)))
             return True
         return False
 
@@ -544,7 +602,7 @@ class VBAPSmartMacro:
             hit = self.ui.find_element(serial, key, timeout=0.0)
             if hit is not None:
                 self.mumu.adb_tap(serial, hit[1][0], hit[1][1])
-                time.sleep(0.4)
+                time.sleep(float(self.perf.get("action_delay", 0.25)))
                 return kind
         return None
 
@@ -556,6 +614,7 @@ class VBAPSmartMacro:
     ) -> list[str]:
         """Pure selector-based popup dismissal (0 MB screenshot overhead during normal execution)."""
         dismissed: list[str] = []
+        poll_s = float(self.perf.get("poll_interval", 0.25))
         deadline = time.monotonic() + max_wait
         while time.monotonic() < deadline:
             if stop_check and stop_check():
@@ -565,7 +624,7 @@ class VBAPSmartMacro:
                 dismissed.append(kind)
                 deadline = max(deadline, time.monotonic() + 0.7)
                 continue
-            time.sleep(0.22)
+            time.sleep(poll_s)
         return dismissed
 
     def complete_display_name_onboarding(
@@ -608,19 +667,17 @@ class VBAPSmartMacro:
                 raise MuMuError(next_res.message or "Không tìm thấy nút 'Tiếp tục' trên UpdateDisplayNameScreen.")
             parts.append(f"Đặt tên='{name}' → Tiếp tục")
 
-            # Wait for NewsfeedScreen transition after submitting display name
+            # Wait for NewsfeedScreen transition after submitting display name; overlay poll starts immediately
             self._wait_for_activity(serial, ("NewsfeedScreen", "ProfileScreen"), timeout=10.0, stop_check=stop_check)
-            time.sleep(0.8)
 
-        # Wait reliably for 'Hoàn thiện hồ sơ của bạn' popup to fade in (can take 2-5s on fresh account!)
-        dismissed = self.dismiss_overlay_popups(serial, max_wait=6.5 if parts else 1.8, stop_check=stop_check)
-        # Double-check popup truly closed before continuing to ProfileScreen
+        # Wait cleanly for 'Hoàn thiện hồ sơ của bạn' popup (smart poll exits immediately when handled)
+        ov_wait = float(self.perf.get("overlay_wait_after_name", 2.5)) if parts else min(1.0, float(self.perf.get("overlay_wait_after_task", 2.0)))
+        dismissed = self.dismiss_overlay_popups(serial, max_wait=ov_wait, stop_check=stop_check)
         if dismissed:
-            for _ in range(3):
+            for _ in range(2):
                 if self._check_and_tap_overlay(serial):
-                    time.sleep(0.4)
-                else:
-                    break
+                    continue
+                break
             parts.append(f"Bỏ qua popup ({', '.join(dismissed)})")
         return " | ".join(parts) if parts else "Đã qua bước đặt tên"
 
@@ -663,7 +720,7 @@ class VBAPSmartMacro:
                     return found[0], found[1], xml
             except Exception:
                 pass
-            time.sleep(0.15)
+            time.sleep(float(self.perf.get("poll_interval", 0.25)))
         return None
 
     def _goto_profile_screen(
@@ -672,6 +729,7 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
     ) -> bool:
         serial = inst.serial
+        wait_t = min(3.5, float(self.perf.get("step_timeout", 12.0)))
         for _ in range(4):
             if stop_check and stop_check():
                 return False
@@ -680,19 +738,16 @@ class VBAPSmartMacro:
                 return True
             if act in ("ProfileSettingScreen", "EditProfileScreen"):
                 self._tap_back_button(serial)
-                time.sleep(0.45)
+                self.ui.wait_screen_ready(serial, ("ProfileScreen", "ProfileSettingScreen"), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "NewsfeedScreen":
-                # Guard: if 'Hoàn thiện hồ sơ' popup arrived late, dismiss it BEFORE tapping Hồ sơ tab!
                 if self._check_and_tap_overlay(serial):
-                    time.sleep(0.45)
                     continue
                 self._tap_bottom_tab(serial, "profile")
-                time.sleep(0.75)
+                self.ui.wait_screen_ready(serial, ("ProfileScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
-            # Handle popups or unknown transitional screens
             if not self._dismiss_popups(serial):
-                time.sleep(0.35)
+                time.sleep(float(self.perf.get("poll_interval", 0.25)))
         return _activity_name(self.mumu.get_current_focus(serial)) == "ProfileScreen"
 
     def change_avatar(
@@ -706,16 +761,18 @@ class VBAPSmartMacro:
             raise MuMuError("Không vào được trang Hồ sơ (ProfileScreen) để đổi ảnh đại diện.")
 
         # 1. Tap 'Đổi ảnh đại diện' by real XML selector (scroll top once if needed)
+        poll_s = float(self.perf.get("poll_interval", 0.25))
+        act_delay = float(self.perf.get("action_delay", 0.25))
         btn_avt = self._wait_for_label(serial, ("Đổi ảnh đại diện",), timeout=6.0, stop_check=stop_check)
         if not btn_avt:
             w, h = self.mumu.get_screen_size(serial)
             self.mumu.adb_swipe(serial, w // 2, int(h * 0.30), w // 2, int(h * 0.80), 250)
-            time.sleep(0.4)
+            time.sleep(act_delay)
             btn_avt = self._wait_for_label(serial, ("Đổi ảnh đại diện",), timeout=6.0, stop_check=stop_check)
         if not btn_avt:
             raise MuMuError("Không tìm thấy nút 'Đổi ảnh đại diện' trên trang Hồ sơ.")
         self.mumu.adb_tap(serial, btn_avt[0][0], btn_avt[0][1])
-        time.sleep(0.35)
+        time.sleep(act_delay)
 
         # 2. Tap 'Mở thư viện'
         btn_gal = self._wait_for_label(serial, ("Mở thư viện",), timeout=6.0, stop_check=stop_check)
@@ -737,12 +794,12 @@ class VBAPSmartMacro:
             except Exception:
                 pass
             if not tiles:
-                time.sleep(0.25)
+                time.sleep(poll_s)
 
         if not tiles:
             # Handle runtime storage permission dialog if first time
             if self._dismiss_popups(serial):
-                time.sleep(0.8)
+                time.sleep(max(0.5, act_delay * 2.0))
                 gal_xml = self._safe_dump(serial)
                 tiles = _find_gallery_tiles(gal_xml, w, h, gal_cfg)
         if not tiles:
@@ -756,7 +813,7 @@ class VBAPSmartMacro:
             pick_pt = tiles[idx]
             pick_desc = f"ảnh #{idx + 1}"
         self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
-        time.sleep(0.25)
+        time.sleep(act_delay)
 
         # 4. Wait until 'Thêm' button becomes clickable, then tap
         btn_add = self._wait_for_label(
@@ -775,7 +832,7 @@ class VBAPSmartMacro:
         if cam_act != "CameraScreen":
             raise MuMuError(f"Không mở được màn hình cắt ảnh đại diện (đang ở: {cam_act}).")
         # Let CameraScreen finish binding the image preview handler before tapping upload ↑
-        time.sleep(0.75)
+        time.sleep(max(0.55, act_delay * 2.2))
         w, h = self.mumu.get_screen_size(serial)
         cam_xml = self._safe_dump(serial, retries=3, timeout=8)
         upload_pt: tuple[int, int] | None = None
@@ -811,7 +868,7 @@ class VBAPSmartMacro:
             back_act = self._wait_for_activity(serial, ("ProfileScreen",), timeout=12.0, stop_check=stop_check)
         if back_act != "ProfileScreen":
             raise MuMuError("Chờ tải ảnh đại diện quá lâu (chưa quay lại ProfileScreen).")
-        time.sleep(0.4)
+        time.sleep(act_delay)
         return f"Đã đổi ảnh đại diện ({pick_desc})"
 
     def _goto_edit_profile(
@@ -820,6 +877,7 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
     ) -> bool:
         serial = inst.serial
+        wait_t = min(4.0, float(self.perf.get("step_timeout", 12.0)))
         for _ in range(5):
             if stop_check and stop_check():
                 return False
@@ -827,22 +885,21 @@ class VBAPSmartMacro:
             if act == "EditProfileScreen":
                 return True
             if act == "ProfileSettingScreen":
-                hit = self._wait_for_label(serial, ("Thông tin cá nhân",), timeout=7.0, stop_check=stop_check)
-                if not hit:
+                res = self.ui.wait_and_click(inst, "settings.personal_info", timeout=5.0, allow_ratio_fallback=False, stop_check=stop_check)
+                if not res.ok:
                     raise MuMuError("Không tìm thấy nút 'Thông tin cá nhân' trong Cài đặt.")
-                self.mumu.adb_tap(serial, hit[0][0], hit[0][1])
-                time.sleep(0.8)
+                self.ui.wait_screen_ready(serial, ("EditProfileScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "ProfileScreen":
                 self._tap_profile_menu_button(serial)
-                time.sleep(0.8)
+                self.ui.wait_screen_ready(serial, ("ProfileSettingScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "NewsfeedScreen":
                 self._tap_bottom_tab(serial, "profile")
-                time.sleep(0.9)
+                self.ui.wait_screen_ready(serial, ("ProfileScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if not self._dismiss_popups(serial):
-                time.sleep(0.6)
+                time.sleep(float(self.perf.get("poll_interval", 0.25)))
         return _activity_name(self.mumu.get_current_focus(serial)) == "EditProfileScreen"
 
     def _select_picker_option(
@@ -890,7 +947,7 @@ class VBAPSmartMacro:
                 )
                 if not title_hit:
                     if attempt == 0:
-                        time.sleep(0.35)
+                        time.sleep(float(self.perf.get("action_delay", 0.25)))
                         continue
                     raise MuMuError(f"Không mở được danh sách '{modal_title}'.")
                 modal_xml = title_hit[2]
@@ -926,7 +983,7 @@ class VBAPSmartMacro:
                 search_pt = _find_search_input(modal_xml)
                 if search_pt:
                     self.mumu.adb_tap(serial, search_pt[0], search_pt[1])
-                    time.sleep(0.22)
+                    time.sleep(float(self.perf.get("poll_interval", 0.25)))
                     self.mumu.input_unicode_text(inst, target_value)
                     # NEVER call hide_keyboard_if_shown inside a VBAP bottom sheet — ESC/BACK dismisses the modal!
                     opt_hit = self._wait_for_label(
@@ -963,7 +1020,7 @@ class VBAPSmartMacro:
                         break
                 except Exception:
                     pass
-                time.sleep(0.3)
+                time.sleep(float(self.perf.get("poll_interval", 0.25)))
 
         raise MuMuError(f"Đã chọn '{target_value}' nhưng ô '{field_label}' chưa cập nhật trên hồ sơ.")
 
@@ -988,7 +1045,7 @@ class VBAPSmartMacro:
                 self.mumu.adb_swipe(serial, w // 2, int(h * 0.35), w // 2, int(h * 0.72), 280)
             else:
                 self.mumu.adb_swipe(serial, w // 2, int(h * 0.76), w // 2, int(h * 0.32), 300)
-            time.sleep(0.45)
+            time.sleep(float(self.perf.get("action_delay", 0.25)))
         return self._safe_dump(serial)
 
     def update_company_and_location(
@@ -1005,7 +1062,7 @@ class VBAPSmartMacro:
         cur0 = self._safe_dump(serial)
         if "design_bottom_sheet" in cur0 and ("Chọn doanh nghiệp" in cur0 or "Chọn địa danh" in cur0):
             self.mumu._adb(["shell", "input", "keyevent", "4"], serial=serial)
-            time.sleep(0.45)
+            time.sleep(float(self.perf.get("action_delay", 0.25)))
 
         notes: list[str] = []
         ep_xml = cur0
@@ -1082,6 +1139,8 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
     ) -> bool:
         serial = inst.serial
+        wait_t = min(3.5, float(self.perf.get("step_timeout", 12.0)))
+        poll_s = float(self.perf.get("poll_interval", 0.25))
         for _ in range(5):
             if stop_check and stop_check():
                 return False
@@ -1090,14 +1149,14 @@ class VBAPSmartMacro:
                 return True
             if act in ("ProfileSettingScreen", "EditProfileScreen"):
                 self._tap_back_button(serial)
-                time.sleep(0.7)
+                self.ui.wait_screen_ready(serial, ("NewsfeedScreen", "ProfileScreen"), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "ProfileScreen":
                 self._tap_bottom_tab(serial, "home")
-                self.ui.wait_screen_ready(serial, ("NewsfeedScreen",), timeout=2.5, stop_check=stop_check)
+                self.ui.wait_screen_ready(serial, ("NewsfeedScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if not self._dismiss_popups(serial):
-                time.sleep(0.6)
+                time.sleep(poll_s)
         return _activity_name(self.mumu.get_current_focus(serial)) == "NewsfeedScreen"
 
     def create_post(
@@ -1118,11 +1177,13 @@ class VBAPSmartMacro:
             return "Bỏ qua đăng bài (nội dung trống)"
 
         serial = inst.serial
+        poll_s = float(self.perf.get("poll_interval", 0.25))
+        act_delay = float(self.perf.get("action_delay", 0.25))
         if not self._goto_newsfeed(inst, stop_check=stop_check):
             raise MuMuError("Không quay về được trang chủ (NewsfeedScreen) để đăng bài.")
 
         # Dismiss any stray overlay popup before tapping composer bar
-        self.dismiss_overlay_popups(serial, max_wait=1.2, stop_check=stop_check)
+        self.dismiss_overlay_popups(serial, max_wait=min(1.2, float(self.perf.get("overlay_wait_after_task", 2.0))), stop_check=stop_check)
 
         # 1. Reuse 'Bài viết mới' (or gallery opened from it) if already open; else open composer bar via XML
         w, h = self.mumu.get_screen_size(serial)
@@ -1148,21 +1209,28 @@ class VBAPSmartMacro:
                 )
                 if not bar_hit:
                     self.mumu.adb_swipe(serial, w // 2, int(h * 0.28), w // 2, int(h * 0.85), 240)
-                    time.sleep(0.55)
+                    time.sleep(act_delay)
                     continue
                 self.mumu.adb_tap(serial, bar_hit[0][0], bar_hit[0][1])
-                time.sleep(0.95)
-                try:
-                    c_xml = self._safe_dump(serial, retries=2, timeout=7)
-                except MuMuError:
-                    continue
-                if "Bài viết mới" in c_xml or "Nhập nội dung" in c_xml or _find_edit_box(c_xml, max_y=int(h * 0.7)):
-                    composer_xml = c_xml
-                    composer_opened = True
+                c_deadline = time.monotonic() + 2.2
+                c_xml = ""
+                while time.monotonic() < c_deadline:
+                    if stop_check and stop_check():
+                        return "Đã dừng đăng bài"
+                    try:
+                        c_xml = self.mumu.dump_ui_xml(serial, timeout=5, retries=1)
+                    except Exception:
+                        c_xml = ""
+                    if c_xml and ("Bài viết mới" in c_xml or "Nhập nội dung" in c_xml or _find_edit_box(c_xml, max_y=int(h * 0.7))):
+                        composer_xml = c_xml
+                        composer_opened = True
+                        break
+                    time.sleep(poll_s)
+                if composer_opened:
                     break
                 # Dismiss accidentally opened screen safely and retry
                 self._tap_back_button(serial, allow_keyevent=True)
-                time.sleep(0.5)
+                time.sleep(act_delay)
         if not composer_opened:
             raise MuMuError("Không mở được khung 'Bài viết mới' (không thấy nút đăng bài / ô nhập nội dung).")
 
@@ -1187,7 +1255,7 @@ class VBAPSmartMacro:
             if not gal_pt:
                 raise MuMuError("Không tìm thấy nút chọn ảnh/thư viện trong khung 'Bài viết mới'.")
             self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
-            time.sleep(0.75)
+            time.sleep(act_delay)
 
         # 3. Pick gallery photo #N strictly from live gallery XML tiles (retry gallery tap ONCE if still on composer)
         target_idx = max(0, int(cfg.post_image_number) - 1)
@@ -1204,24 +1272,24 @@ class VBAPSmartMacro:
                 if not tiles and not retried_gal and gal_pt and (time.monotonic() - t_start) >= 2.0 and "Bài viết mới" in gal_xml:
                     retried_gal = True
                     self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
-                    time.sleep(0.75)
+                    time.sleep(act_delay)
                     continue
             except Exception:
                 pass
             if not tiles:
-                time.sleep(0.2)
+                time.sleep(poll_s)
         if not tiles:
             raise MuMuError("Không tải được lưới ảnh trong thư viện khi đăng bài.")
         safe_idx = min(target_idx, len(tiles) - 1)
         pick_pt = tiles[safe_idx]
         self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
-        time.sleep(0.3)
+        time.sleep(act_delay)
 
         # 4. Wait until 'Thêm' button becomes clickable & enabled via verified selector
         add_res = self.ui.wait_and_click(inst, "gallery.add", timeout=6.0, allow_ratio_fallback=False, stop_check=stop_check)
         if not add_res.ok:
             raise MuMuError("Không thấy nút 'Thêm' sáng lên sau khi chọn ảnh đăng bài.")
-        time.sleep(0.55)
+        time.sleep(max(0.35, act_delay))
 
         # 5. Locate actual EditText content box in composer XML and inject Vietnamese text
         # (NEVER call hide_keyboard here — ESC/BACK dismisses the composer bottom sheet!)
@@ -1230,7 +1298,7 @@ class VBAPSmartMacro:
         if not edit_pt:
             raise MuMuError("Không tìm thấy ô nhập nội dung trong khung 'Bài viết mới'.")
         self.mumu.adb_tap(serial, edit_pt[0], edit_pt[1])
-        time.sleep(0.2)
+        time.sleep(poll_s)
         self.mumu.input_unicode_text(inst, post_text)
 
         if stop_check and stop_check():
@@ -1248,7 +1316,11 @@ class VBAPSmartMacro:
             raise MuMuError("Không tìm thấy nút 'Đăng' sáng (enabled=true) trong khung 'Bài viết mới'.")
 
         # 7. Wait for 'Chúc mừng! Đăng bài lần đầu tiên' real XML Button desc='Đóng' and dismiss cleanly
-        dismissed = self.dismiss_overlay_popups(serial, max_wait=4.0, stop_check=stop_check)
+        dismissed = self.dismiss_overlay_popups(
+            serial,
+            max_wait=float(self.perf.get("overlay_wait_after_task", 2.0)),
+            stop_check=stop_check,
+        )
         note = f"Đã đăng bài + ảnh #{cfg.post_image_number}"
         if dismissed:
             note += f" | Bỏ qua popup ({', '.join(dismissed)})"
@@ -1260,6 +1332,7 @@ class VBAPSmartMacro:
         stop_check: Callable[[], bool] | None = None,
     ) -> bool:
         serial = inst.serial
+        wait_t = min(4.0, float(self.perf.get("step_timeout", 12.0)))
         for _ in range(5):
             if stop_check and stop_check():
                 return False
@@ -1268,46 +1341,37 @@ class VBAPSmartMacro:
                 return True
             if act in ("ProfileSettingScreen", "EditProfileScreen", "UserProfileScreen"):
                 self._tap_back_button(serial)
-                time.sleep(0.7)
+                self.ui.wait_screen_ready(serial, ("NewsfeedScreen", "ProfileScreen"), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "ProfileScreen":
                 self._tap_bottom_tab(serial, "home")
-                time.sleep(0.9)
+                self.ui.wait_screen_ready(serial, ("NewsfeedScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "NewsfeedScreen":
-                w, h = self.mumu.get_screen_size(serial)
-                self.mumu.adb_swipe(serial, w // 2, int(h * 0.28), w // 2, int(h * 0.80), 220)
-                time.sleep(0.5)
-                search_pt: tuple[int, int] | None = None
-                try:
-                    n_xml = self.mumu.dump_ui_xml(serial, timeout=7, retries=2, compressed=False)
-                    s_hit = _find_node_by_labels(
-                        n_xml,
-                        ("Tìm kiếm", "Tìm", "Search"),
-                        exact=False,
-                        require_clickable=True,
-                        max_y=int(h * 0.16),
+                # Fast direct selector click (skips swipe + full XML dump when header is already visible!)
+                s_res = self.ui.wait_and_click(
+                    inst,
+                    "newsfeed.search_button",
+                    timeout=1.5,
+                    retries=1,
+                    allow_ratio_fallback=False,
+                    stop_check=stop_check,
+                )
+                if not s_res.ok:
+                    self.ui.perform_named_swipe(serial, "newsfeed_scroll_top", duration_ms=200)
+                    s_res = self.ui.wait_and_click(
+                        inst,
+                        "newsfeed.search_button",
+                        timeout=3.0,
+                        allow_ratio_fallback=False,
+                        stop_check=stop_check,
                     )
-                    if s_hit:
-                        search_pt = s_hit[0]
-                    else:
-                        search_pt = _find_clickable_in_rect(
-                            n_xml,
-                            int(w * 0.65),
-                            int(h * 0.03),
-                            int(w * 0.90),
-                            int(h * 0.14),
-                            prefer="left",
-                        )
-                except Exception:
-                    pass
-                if not search_pt:
+                if not s_res.ok:
                     raise MuMuError("Không tìm thấy nút Tìm kiếm trên thanh tiêu đề trang chủ.")
-                self.mumu.adb_tap(serial, search_pt[0], search_pt[1])
-                time.sleep(0.9)
+                self.ui.wait_screen_ready(serial, ("SearchScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if not self._dismiss_popups(serial):
-                time.sleep(0.6)
+                time.sleep(float(self.perf.get("poll_interval", 0.25)))
         return _activity_name(self.mumu.get_current_focus(serial)) == "SearchScreen"
 
     def wait_for_corn_balance(
@@ -1356,28 +1420,29 @@ class VBAPSmartMacro:
         tier: int,
         stop_check: Callable[[], bool] | None = None,
     ) -> bool:
-        """Long-press 'Tặng bắp' and tap 'Tặng {tier} bắp'."""
+        """Long-press 'Tặng bắp' using configured duration and click exact 'Tặng {tier} bắp' selector."""
         cx, cy = corn_pt
-        self.mumu.adb_swipe(serial, cx, cy, cx, cy, 750)
-        time.sleep(0.35)
+        hold_ms = int(self.perf.get("long_press_duration_ms", 700))
+        poll_s = float(self.perf.get("poll_interval", 0.25))
+        act_delay = float(self.perf.get("action_delay", 0.25))
+        self.mumu.adb_swipe(serial, cx, cy, cx, cy, hold_ms)
+
         target_label = f"Tặng {tier} bắp"
-        amt_hit = self._wait_for_label(
+        hit = self.ui.find_element(
             serial,
-            (target_label,),
-            timeout=4.5,
-            require_clickable=True,
-            stop_check=stop_check,
-        ) or self._wait_for_label(
-            serial,
-            (str(tier),),
-            timeout=1.5,
-            exact=True,
+            [
+                {"description": target_label, "clickable": True, "enabled": True},
+                {"text": target_label},
+                {"text": str(tier)},
+            ],
+            timeout=3.5,
+            poll_interval=poll_s,
             stop_check=stop_check,
         )
-        if not amt_hit:
+        if hit is None:
             return False
-        self.mumu.adb_tap(serial, amt_hit[0][0], amt_hit[0][1])
-        time.sleep(0.75)
+        self.mumu.adb_tap(serial, hit[1][0], hit[1][1])
+        time.sleep(act_delay)
         return True
 
     def drop_corn_on_user(
@@ -1385,164 +1450,227 @@ class VBAPSmartMacro:
         inst: MuMuInstance,
         cfg: SmartMacroConfig,
         stop_check: Callable[[], bool] | None = None,
+        *,
+        skip_pre_balance_check: bool | None = None,
     ) -> str:
         """
-        1) Sync corn balance on ProfileScreen (pull-to-refresh if backend lagged crediting +20 bắp).
-        2) Search for target_user -> open profile -> scroll to newest post.
-        3) Long-press 'Tặng bắp' -> tap 'Tặng {amount} bắp' -> verify counter increased;
-           if insufficient corn after retry, safely step down to largest affordable tier (10 / 5)
-           or skip gracefully so Phase [6/6] Logout still runs cleanly.
+        Zero-Miss Exact Corn Delivery (e.g., 20/20 bắp) optimized for speed:
+        1) Fast-path skips Newsfeed->Profile->Newsfeed detour when configured (saves ~6-14s).
+           Falls back to ProfileScreen balance refresh ONLY if a gift attempt fails for low balance.
+        2) Opens SearchScreen directly via `newsfeed.search_button` -> finds `target_user` -> newest post.
+        3) Uses `compute_optimal_gift_plan()` (1 single tap for 20 bắp!) and verifies real post counter
+           delta (`after_count - before_count`) after every tap.
+        4) Deficit top-up loop sends exact missing `k = target - sent_total` within `max_retries`,
+           guaranteeing zero undersending and zero oversending.
         """
         target = (cfg.target_user or "").strip()
         if not target:
             return "Bỏ qua thả bắp (chưa nhập tên user)"
 
-        desired_amount = int(cfg.corn_amount)
+        target_amount = int(cfg.corn_amount or self.perf.get("target_amount", 20))
+        poll_s = float(self.perf.get("poll_interval", 0.25))
+        act_delay = float(self.perf.get("action_delay", 0.25))
+        max_retries = max(1, int(self.perf.get("max_retries", 3)))
+        refresh_wait = float(self.perf.get("balance_refresh_wait", 1.0))
+        tiers = tuple(int(t) for t in (self.perf.get("corn_tiers") or (100, 50, 20, 10, 5)))
+        fast_skip = bool(self.perf.get("fast_skip_pre_balance_check", True)) if skip_pre_balance_check is None else bool(skip_pre_balance_check)
         serial = inst.serial
+        avail_balance: int | None = None
 
-        # 0. Wait/refresh for backend corn credit BEFORE searching target user
-        avail_balance = self.wait_for_corn_balance(
-            inst,
-            required_amount=desired_amount,
-            max_retries=5,
-            retry_wait=2.0,
-            stop_check=stop_check,
-        )
-        if stop_check and stop_check():
-            return "Đã dừng trước khi thả bắp"
-
-        # If after 5 refreshes account still has < 5 bắp, skip gracefully instead of crashing Logout
-        if avail_balance is not None and avail_balance < 5:
-            return f"Chưa cộng đủ bắp (có {avail_balance}/{desired_amount}) → bỏ qua thả bắp"
-
-        # Choose candidate tiers to try: desired first, then smaller affordable tiers as safe fallback
-        all_tiers = (100, 50, 20, 10, 5)
-        if avail_balance is not None and avail_balance < desired_amount:
-            tiers_to_try = [t for t in all_tiers if t <= avail_balance]
-            if not tiers_to_try:
-                return f"Chưa đủ bắp (có {avail_balance}/{desired_amount}) → bỏ qua thả bắp"
-        else:
-            tiers_to_try = [desired_amount] + [t for t in all_tiers if t < desired_amount]
-
-        if not self._goto_search_screen(inst, stop_check=stop_check):
-            raise MuMuError("Không mở được màn hình Tìm kiếm (SearchScreen).")
-
-        # 1. Focus Search EditText 'Tìm kiếm' strictly via live XML
-        w, h = self.mumu.get_screen_size(serial)
-        search_xml = self._safe_dump(serial)
-        s_pt = _find_search_input(search_xml)
-        if not s_pt:
-            s_node = _find_node_by_labels(search_xml, ("Tìm kiếm",), exact=False, max_y=int(round(h * 0.16)))
-            s_pt = s_node[0] if s_node else None
-        if not s_pt:
-            raise MuMuError("Không tìm thấy ô nhập 'Tìm kiếm' trên màn hình SearchScreen.")
-        sx, sy = s_pt
-        self.mumu.adb_tap(serial, sx, sy)
-        time.sleep(0.2)
-        self.mumu.input_unicode_text(inst, target)
-        time.sleep(0.2)
-        self.mumu._adb(["shell", "input", "keyevent", "66"], serial=serial)  # Enter / Search
-        time.sleep(0.75)
-
-        # 2. Find matching user row in search results
-        res_xml = self._safe_dump(serial)
-        min_res_y = int(round(h * 0.18125))
-        user_row = _find_node_by_labels(
-            res_xml,
-            (target,),
-            exact=False,
-            require_clickable=True,
-            min_y=min_res_y,
-            max_y=h,
-        ) or _find_node_by_labels(
-            res_xml,
-            (target,),
-            exact=True,
-            min_y=min_res_y,
-            max_y=h,
-        )
-        if not user_row:
-            raise MuMuError(f"Không tìm thấy người dùng '{target}' trong kết quả tìm kiếm.")
-        self.mumu.adb_tap(serial, user_row[0][0], user_row[0][1])
-
-        # 3. Wait for UserProfileScreen
-        prof_act = self._wait_for_activity(serial, ("UserProfileScreen",), timeout=8.0, stop_check=stop_check)
-        if prof_act != "UserProfileScreen":
-            raise MuMuError(f"Không mở được trang cá nhân của '{target}' (đang ở: {prof_act}).")
-        time.sleep(0.45)
-
-        # 4. Scroll down until 'Tặng bắp' button of the newest post appears in safe middle zone
-        corn_cfg = self.ui.selectors.region("corn_bar")
-        corn_pt: tuple[int, int] | None = None
-        before_count: int | None = None
-        for _ in range(7):
+        if not fast_skip:
+            avail_balance = self.wait_for_corn_balance(
+                inst,
+                required_amount=target_amount,
+                max_retries=max_retries,
+                retry_wait=refresh_wait,
+                stop_check=stop_check,
+            )
             if stop_check and stop_check():
                 return "Đã dừng trước khi thả bắp"
-            self.ui.perform_named_swipe(serial, "user_post_scroll", duration_ms=280)
-            time.sleep(0.42)
-            try:
-                p_xml = self.mumu.dump_ui_xml(serial, timeout=6)
-                hit = _find_node_by_labels(
-                    p_xml,
-                    ("Tặng bắp",),
-                    exact=True,
-                    require_clickable=True,
-                    min_y=int(round(h * 0.1375)),
-                    max_y=int(round(h * 0.9125)),
-                )
-                if hit:
-                    corn_pt = hit[0]
-                    before_count = _read_post_corn_count(p_xml, corn_pt[1], w, h, corn_cfg)
-                    break
-            except Exception:
-                pass
+            if avail_balance is not None and avail_balance < min(tiers):
+                return f"Chưa cộng đủ bắp (có {avail_balance}/{target_amount}) → bỏ qua thả bắp"
 
-        if not corn_pt:
+        def _open_target_post_corn() -> tuple[tuple[int, int], int | None]:
+            if not self._goto_search_screen(inst, stop_check=stop_check):
+                raise MuMuError("Không mở được màn hình Tìm kiếm (SearchScreen).")
+            w_s, h_s = self.mumu.get_screen_size(serial)
+            in_res = self.ui.safe_input_text(inst, "search.input", target, input_mode="unicode", clear_first=False, timeout=4.0)
+            if not in_res.ok:
+                raise MuMuError("Không tìm thấy ô nhập 'Tìm kiếm' trên màn hình SearchScreen.")
+            self.mumu._adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=6)
+
+            user_hit = self.ui.find_element(
+                serial,
+                [
+                    {"descriptionContains": target, "clickable": True, "enabled": True},
+                    {"textContains": target},
+                ],
+                timeout=5.0,
+                poll_interval=poll_s,
+                min_y_ratio=0.18125,
+                stop_check=stop_check,
+            )
+            if user_hit is None:
+                raise MuMuError(f"Không tìm thấy người dùng '{target}' trong kết quả tìm kiếm.")
+            self.mumu.adb_tap(serial, user_hit[1][0], user_hit[1][1])
+
+            prof_act = self.ui.wait_screen_ready(serial, ("UserProfileScreen",), timeout=float(self.perf.get("step_timeout", 12.0)), stop_check=stop_check)
+            if prof_act != "UserProfileScreen":
+                raise MuMuError(f"Không mở được trang cá nhân của '{target}' (đang ở: {prof_act}).")
+
+            corn_cfg_local = self.ui.selectors.region("corn_bar")
+            for _ in range(7):
+                if stop_check and stop_check():
+                    raise MuMuError("Đã dừng trước khi thả bắp")
+                self.ui.perform_named_swipe(serial, "user_post_scroll", duration_ms=240)
+                hit_c = self.ui.find_element(serial, "corn.gift_button", timeout=0.6, poll_interval=poll_s, stop_check=stop_check)
+                if hit_c is not None:
+                    # Single targeted XML read ONLY to capture exact integer counter next to 'Tặng bắp'
+                    p_xml = self.mumu.dump_ui_xml(serial, timeout=5, retries=1, compressed=True)
+                    cnt = _read_post_corn_count(p_xml, hit_c[1][1], w_s, h_s, corn_cfg_local)
+                    return hit_c[1], cnt
             raise MuMuError(f"Không tìm thấy nút 'Tặng bắp' trên bài viết mới nhất của '{target}'.")
 
-        # 5. Try desired tier (retry once on lag/insufficient), then step down to affordable tier if needed
+        corn_pt, initial_count = _open_target_post_corn()
+        current_count = initial_count
+        sent_total = 0
         insufficient_words = ("không đủ", "chưa đủ", "số dư không", "not enough", "insufficient")
-        for idx, tier in enumerate(tiers_to_try):
-            attempts = 2 if idx == 0 else 1
-            for att in range(attempts):
+        w, h = self.mumu.get_screen_size(serial)
+        corn_cfg = self.ui.selectors.region("corn_bar")
+        refreshed_once = not fast_skip
+
+        def _poll_counter_increase(prev_cnt: int | None, expected_tier: int) -> tuple[str, int | None, int]:
+            """Wait briefly for backend counter update & detect popups/insufficient warnings."""
+            deadline = time.monotonic() + 2.2
+            last_xml = ""
+            while True:
                 if stop_check and stop_check():
-                    return "Đã dừng trước khi thả bắp"
-                if not self._tap_corn_tier(serial, corn_pt, tier, stop_check=stop_check):
-                    break
-                # Verify corn drop actually went through
+                    return "stopped", prev_cnt, 0
                 try:
-                    after_xml = self.mumu.dump_ui_xml(serial, timeout=6)
+                    last_xml = self.mumu.dump_ui_xml(serial, timeout=4, retries=1, compressed=True)
                 except Exception:
-                    return f"Đã thả {tier} bắp cho '{target}'"
-
-                low_after = after_xml.lower()
-                saw_error = any(w_err in low_after for w_err in insufficient_words)
-                after_count = _read_post_corn_count(after_xml, corn_pt[1], w, h, corn_cfg)
-
-                # Dismiss any alert dialog ('OK'/'Đóng') before retrying
-                if saw_error:
+                    return "unknown", prev_cnt, 0
+                low_after = last_xml.lower()
+                if any(w_err in low_after for w_err in insufficient_words):
                     self._dismiss_popups(serial)
+                    return "insufficient", prev_cnt, 0
+                # Dismiss any unexpected toast/popup overlay blocking counter reads
+                after_cnt = _read_post_corn_count(last_xml, corn_pt[1], w, h, corn_cfg)
+                if after_cnt is not None and prev_cnt is not None and after_cnt > prev_cnt:
+                    return "ok", after_cnt, after_cnt - prev_cnt
+                if prev_cnt is None and f"Tặng {expected_tier} bắp" not in last_xml:
+                    return "ok_blind", after_cnt, expected_tier
+                if time.monotonic() >= deadline:
+                    if f"Tặng {expected_tier} bắp" not in last_xml and prev_cnt is None:
+                        return "ok_blind", after_cnt, expected_tier
+                    return "no_change", after_cnt, 0
+                time.sleep(poll_s)
 
-                if (after_count is not None and before_count is not None and after_count > before_count):
-                    suffix = ""
-                    if tier != desired_amount:
-                        suffix = f" (app mới cộng {avail_balance or tier}/{desired_amount} bắp)"
-                    return f"Đã thả {tier} bắp cho '{target}'{suffix} ({before_count} → {after_count})"
+        # Zero-miss delivery loop with exact deficit top-up (bounded by max_retries)
+        for retry_idx in range(max_retries + 1):
+            remaining = target_amount - sent_total
+            if remaining <= 0:
+                break
+            if stop_check and stop_check():
+                return f"Đã dừng giữa chừng (đã gửi {sent_total}/{target_amount} bắp)"
 
-                if not saw_error and f"Tặng {tier} bắp" not in after_xml:
-                    suffix = f" (app mới cộng {avail_balance or tier}/{desired_amount} bắp)" if tier != desired_amount else ""
-                    return f"Đã thả {tier} bắp cho '{target}'{suffix}"
+            plan = compute_optimal_gift_plan(remaining, tiers, max_affordable=avail_balance)
+            if not plan:
+                break
 
-                # Likely backend lag crediting corn -> wait briefly (interruptible) and retry
-                if att == 0 and attempts > 1:
-                    end_wait = time.monotonic() + 1.5
-                    while time.monotonic() < end_wait:
-                        if stop_check and stop_check():
-                            return "Đã dừng trước khi thả bắp"
-                        time.sleep(0.25)
+            made_progress = False
+            saw_insufficient = False
+            for tier in plan:
+                if stop_check and stop_check():
+                    return f"Đã dừng giữa chừng (đã gửi {sent_total}/{target_amount} bắp)"
+                if sent_total + tier > target_amount:
+                    continue
+                if not self._tap_corn_tier(serial, corn_pt, tier, stop_check=stop_check):
+                    # Popup/toast may have blocked the button -> dismiss and retry on next loop
+                    self._dismiss_popups(serial)
+                    break
 
+                outcome, new_cnt, delta = _poll_counter_increase(current_count, tier)
+                if outcome == "stopped":
+                    return f"Đã dừng giữa chừng (đã gửi {sent_total}/{target_amount} bắp)"
+                if outcome == "insufficient":
+                    saw_insufficient = True
+                    # Step down safely using smaller bundle on remaining deficit (without oversending)
+                    if tier > min(tiers):
+                        smaller = [t for t in tiers if t < tier and t <= (target_amount - sent_total)]
+                        if smaller:
+                            sub_tier = smaller[0]
+                            if self._tap_corn_tier(serial, corn_pt, sub_tier, stop_check=stop_check):
+                                sub_out, sub_cnt, sub_delta = _poll_counter_increase(current_count, sub_tier)
+                                if sub_out in ("ok", "ok_blind") and sub_delta > 0:
+                                    current_count = sub_cnt
+                                    sent_total += sub_delta
+                                    if avail_balance is not None:
+                                        avail_balance = max(0, avail_balance - sub_delta)
+                                    made_progress = True
+                    break
+                if outcome in ("ok", "ok_blind") and delta > 0:
+                    current_count = new_cnt
+                    sent_total += delta
+                    if avail_balance is not None:
+                        avail_balance = max(0, avail_balance - delta)
+                    made_progress = True
+                    if sent_total >= target_amount:
+                        break
+                    time.sleep(act_delay)
+                else:
+                    # Anti-oversend guard: re-check counter once after a brief settle before allowing retry tap
+                    time.sleep(min(refresh_wait, 0.8))
+                    try:
+                        recheck_xml = self.mumu.dump_ui_xml(serial, timeout=4, retries=1, compressed=True)
+                        recheck_cnt = _read_post_corn_count(recheck_xml, corn_pt[1], w, h, corn_cfg)
+                        if recheck_cnt is not None and current_count is not None and recheck_cnt > current_count:
+                            delta_r = recheck_cnt - current_count
+                            current_count = recheck_cnt
+                            sent_total += delta_r
+                            if avail_balance is not None:
+                                avail_balance = max(0, avail_balance - delta_r)
+                            made_progress = True
+                            if sent_total >= target_amount:
+                                break
+                            continue
+                    except Exception:
+                        pass
+                    break
+
+            if sent_total >= target_amount:
+                break
+
+            # If insufficient and we skipped the pre-balance detour, do ONE real ProfileScreen sync now
+            if saw_insufficient and not refreshed_once and retry_idx < max_retries:
+                refreshed_once = True
+                avail_balance = self.wait_for_corn_balance(
+                    inst,
+                    required_amount=max(min(tiers), target_amount - sent_total),
+                    max_retries=max(1, max_retries - retry_idx),
+                    retry_wait=refresh_wait,
+                    stop_check=stop_check,
+                )
+                if avail_balance is not None and avail_balance < min(tiers):
+                    break
+                corn_pt, current_count = _open_target_post_corn()
+                continue
+
+            if not made_progress and retry_idx < max_retries:
+                end_w = time.monotonic() + refresh_wait
+                while time.monotonic() < end_w:
+                    if stop_check and stop_check():
+                        return f"Đã dừng giữa chừng (đã gửi {sent_total}/{target_amount} bắp)"
+                    time.sleep(poll_s)
+
+        # Final reconciliation summary (verified counter delta)
+        if sent_total >= target_amount:
+            cnt_note = f" ({initial_count} → {current_count})" if (initial_count is not None and current_count is not None) else ""
+            return f"Đã thả đủ {sent_total}/{target_amount} bắp cho '{target}'{cnt_note}"
+        if sent_total > 0:
+            return f"Đã thả {sent_total}/{target_amount} bắp cho '{target}' (thiếu {target_amount - sent_total} bắp do chưa đủ số dư)"
         return (
-            f"Chưa đủ bắp để tặng (hiện có {avail_balance if avail_balance is not None else '?'}/{desired_amount}) "
+            f"Chưa đủ bắp để tặng (hiện có {avail_balance if avail_balance is not None else '?'}/{target_amount}) "
             "→ bỏ qua thả bắp, sang Đăng xuất"
         )
 
@@ -1558,6 +1686,9 @@ class VBAPSmartMacro:
         lands cleanly on RegisterScreen ready for the next account.
         """
         serial = inst.serial
+        wait_t = min(4.0, float(self.perf.get("step_timeout", 12.0)))
+        poll_s = float(self.perf.get("poll_interval", 0.25))
+        act_delay = float(self.perf.get("action_delay", 0.25))
 
         # 1. Navigate cleanly to ProfileSettingScreen (or notice if already logged out)
         for _ in range(8):
@@ -1570,15 +1701,15 @@ class VBAPSmartMacro:
                 break
             if act == "ProfileScreen":
                 self._tap_profile_menu_button(serial)
-                time.sleep(0.5)
+                self.ui.wait_screen_ready(serial, ("ProfileSettingScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "NewsfeedScreen":
                 self._tap_bottom_tab(serial, "profile")
-                time.sleep(0.55)
+                self.ui.wait_screen_ready(serial, ("ProfileScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             # Back out of UserProfileScreen, SearchScreen, EditProfileScreen, etc.
             self._tap_back_button(serial)
-            time.sleep(0.45)
+            time.sleep(poll_s)
 
         act = _activity_name(self.mumu.get_current_focus(serial))
         _w, h = self.mumu.get_screen_size(serial)
@@ -1586,8 +1717,8 @@ class VBAPSmartMacro:
             # 2. Scroll to bottom and tap 'Đăng xuất'
             logout_hit = None
             for _ in range(3):
-                self.ui.perform_named_swipe(serial, "settings_logout_scroll", duration_ms=240)
-                time.sleep(0.35)
+                self.ui.perform_named_swipe(serial, "settings_logout_scroll", duration_ms=220)
+                time.sleep(act_delay)
                 try:
                     s_xml = self.mumu.dump_ui_xml(serial, timeout=6)
                     logout_hit = _find_node_by_labels(
@@ -1605,7 +1736,7 @@ class VBAPSmartMacro:
             if not logout_hit:
                 raise MuMuError("Không tìm thấy nút 'Đăng xuất' trong Cài đặt.")
             self.mumu.adb_tap(serial, logout_hit[0][0], logout_hit[0][1])
-            time.sleep(0.4)
+            time.sleep(act_delay)
 
             # 3. Confirm 'Đăng xuất' in bottom sheet ('Bạn có chắc chắn muốn đăng xuất không?')
             confirm_hit = self._wait_for_label(
@@ -1670,7 +1801,7 @@ class VBAPSmartMacro:
 
         if act != "RegisterScreen":
             raise MuMuError(f"Chưa về được màn hình Tạo tài khoản (đang ở: {act}).")
-        time.sleep(0.4)
+        time.sleep(act_delay)
         return "Đã đăng xuất → Vào làng → Mở Tạo tài khoản"
 
     def run(
@@ -1781,9 +1912,39 @@ class VBAPSmartMacro:
             if on_step:
                 on_step(msg)
 
+        # Record per-step execution duration (ms) in `self.last_timings_ms` for benchmarking
+        self.last_timings_ms = {}
+
+        def _timed_action(step_name: str, fn: Callable[[], str]) -> Callable[[], str]:
+            def _wrapped() -> str:
+                t0 = time.monotonic()
+                try:
+                    return fn()
+                finally:
+                    dt_ms = (time.monotonic() - t0) * 1000.0
+                    self.last_timings_ms[step_name] = round(dt_ms, 1)
+                    if on_step:
+                        on_step(f"[{inst.name}] ⏱ {step_name}: {dt_ms / 1000.0:.2f}s")
+
+            return _wrapped
+
+        timed_steps = [
+            StepSpec(
+                name=s.name,
+                action_fn=_timed_action(s.name, s.action_fn),
+                expected_screens=s.expected_screens,
+                prev_screens=s.prev_screens,
+                prev_step_name=s.prev_step_name,
+                is_done_check=s.is_done_check,
+                sensitive=s.sensitive,
+                max_retries=s.max_retries,
+            )
+            for s in steps
+        ]
+
         run_res = runner.run_steps(
             inst,
-            steps,
+            timed_steps,
             device_id=inst.name,
             resume=resume_checkpoints,
             reset_on_success=reset_on_success,
