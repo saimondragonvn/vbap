@@ -2,6 +2,15 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.17.2] — 2026-12-24 16:53:25
+- **Release**: `v1.17.2 — Fix-phase-4-create-post-failing-to (2026-12-24)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.17.1`)
+- **Summary**: Fix Phase 4 create_post failing to publish (verify pasted text landed in EditText, tap lower safe zone below y<=144 overlay, retry with neutral-header focus blur + native Accessibility click, strictly verify composer closes or upload completes before returning, never false-succeed into Step 5 Back/Cancel; 48/48 tests pass)
+- **Diff Stat**: `1 file changed, 283 insertions(+), 71 deletions(-)`
+- **Key Files**:
+- + `tests/test_post_publish.py` (added)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.17.1] — 2026-12-24 16:42:03
 - **Release**: `v1.17.1 — Remove-10-attempt-out-of-stock-limit (2026-12-24)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.17.0`)

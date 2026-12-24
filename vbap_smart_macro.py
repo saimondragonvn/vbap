@@ -293,6 +293,82 @@ def _find_edit_box(xml_text: str, *, min_y: int = 0, max_y: int | None = None) -
     return candidates[0][1]
 
 
+def _inspect_composer_xml(xml_text: str, post_text: str, screen_h: int) -> dict[str, Any]:
+    """
+    Inspect VBAP 'Bài viết mới' bottom sheet XML in one pass:
+    - detects whether composer is open vs closed vs replaced by task-complete popup
+    - verifies whether pasted post_text & attached image actually landed
+    - extracts safe lower-half click point for 'Đăng' (clears top overlay y<=144) and neutral header point
+    """
+    low = (xml_text or "").lower()
+    has_task_popup = any(
+        k in low for k in ("bạn đã hoàn thành nhiệm vụ", "đăng bài lần đầu", "chúc mừng")
+    )
+    is_open = bool(
+        xml_text
+        and not has_task_popup
+        and (
+            ("design_bottom_sheet" in low and ("bài viết mới" in low or "nhập nội dung" in low))
+            or ("bài viết mới" in low and 'content-desc="đăng"' in low)
+        )
+    )
+    res: dict[str, Any] = {
+        "is_open": is_open,
+        "has_task_popup": has_task_popup,
+        "has_text": False,
+        "has_image": False,
+        "publish_enabled": False,
+        "publish_disabled": False,
+        "publish_safe_pt": None,
+        "header_neutral_pt": None,
+    }
+    if not xml_text:
+        return res
+
+    root = _parse_xml(xml_text)
+    if root is None:
+        return res
+
+    lines = [ln.strip() for ln in (post_text or "").splitlines() if ln.strip()]
+    first_snip = lines[0][:14].lower() if lines else ""
+    last_snip = lines[-1][-12:].lower() if lines else ""
+    min_len = min(20, len((post_text or "").strip()))
+    max_pub_y = int(round(screen_h * 0.24)) if screen_h > 0 else 400
+
+    for node in root.iter("node"):
+        cls = node.attrib.get("class", "")
+        txt = (node.attrib.get("text") or "").strip()
+        desc = (node.attrib.get("content-desc") or "").strip()
+        low_t, low_d = txt.lower(), desc.lower()
+        rect = _parse_rect(node.attrib.get("bounds", ""))
+
+        if "EditText" in cls and txt:
+            if low_t not in ("nhập nội dung....", "nhập nội dung...", "nhập nội dung"):
+                if (first_snip and first_snip in low_t) or (last_snip and last_snip in low_t) or len(txt) >= max(4, min_len):
+                    res["has_text"] = True
+        elif "HorizontalScrollView" in cls:
+            for sub in node.iter("node"):
+                if "ImageView" in sub.attrib.get("class", ""):
+                    res["has_image"] = True
+                    break
+        elif low_t == "bài viết mới" and rect and rect[3] <= max_pub_y:
+            res["header_neutral_pt"] = _center(rect)
+        elif (low_d == "đăng" or low_t == "đăng") and rect:
+            x1, y1, x2, y2 = rect
+            cx, cy = _center(rect)
+            if cy <= max_pub_y:
+                is_en = node.attrib.get("enabled", "true") == "true"
+                is_clk = node.attrib.get("clickable") == "true"
+                if low_d == "đăng" and is_clk and is_en:
+                    res["publish_enabled"] = True
+                    # Lower 65% of button bounds stays safely below the top drag-handle overlay ([0,48][900,144])
+                    safe_y = min(y2 - 4, max(cy, int(round(y1 + (y2 - y1) * 0.65))))
+                    res["publish_safe_pt"] = (cx, safe_y)
+                elif not is_en:
+                    res["publish_disabled"] = True
+    return res
+
+
 def _find_clickable_in_rect(
     xml_text: str,
     x1: int,
@@ -1191,13 +1267,18 @@ class VBAPSmartMacro:
         composer_xml = ""
         composer_opened = False
         gallery_already_open = False
+        image_already_attached = False
+        text_already_filled = False
         cur0 = self._safe_dump(serial, retries=2, timeout=7)
+        st0 = _inspect_composer_xml(cur0, post_text, h)
         if _find_gallery_tiles(cur0, w, h, gal_cfg) and "Gần đây" in cur0:
             gallery_already_open = True
             composer_opened = True
-        elif "design_bottom_sheet" in cur0 and ("Bài viết mới" in cur0 or "Nhập nội dung" in cur0):
+        elif st0["is_open"]:
             composer_xml = cur0
             composer_opened = True
+            image_already_attached = bool(st0["has_image"])
+            text_already_filled = bool(st0["has_text"])
         else:
             for _attempt in range(4):
                 bar_hit = self._wait_for_label(
@@ -1234,86 +1315,216 @@ class VBAPSmartMacro:
         if not composer_opened:
             raise MuMuError("Không mở được khung 'Bài viết mới' (không thấy nút đăng bài / ô nhập nội dung).")
 
-        # 2. Tap gallery photo icon at bottom toolbar BEFORE keyboard opens (NEVER match the wide hint banner '60 ký tự, 1 ảnh'!)
-        gal_pt: tuple[int, int] | None = None
-        if not gallery_already_open:
-            gal_pt = _find_clickable_in_rect(
-                composer_xml,
-                0,
-                int(h * 0.84),
-                int(w * 0.20),
-                h,
-                prefer="left",
-            ) or _find_clickable_in_rect(
-                composer_xml,
-                0,
-                int(h * 0.72),
-                int(w * 0.25),
-                h,
-                prefer="bottom",
-            )
-            if not gal_pt:
-                raise MuMuError("Không tìm thấy nút chọn ảnh/thư viện trong khung 'Bài viết mới'.")
-            self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
+        # 2-4. Attach gallery photo #N ONLY if not already attached (prevents duplicates on retry)
+        if not image_already_attached:
+            gal_pt: tuple[int, int] | None = None
+            if not gallery_already_open:
+                gal_pt = _find_clickable_in_rect(
+                    composer_xml,
+                    0,
+                    int(h * 0.84),
+                    int(w * 0.20),
+                    h,
+                    prefer="left",
+                ) or _find_clickable_in_rect(
+                    composer_xml,
+                    0,
+                    int(h * 0.72),
+                    int(w * 0.25),
+                    h,
+                    prefer="bottom",
+                )
+                if not gal_pt:
+                    raise MuMuError("Không tìm thấy nút chọn ảnh/thư viện trong khung 'Bài viết mới'.")
+                self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
+                time.sleep(act_delay)
+
+            # 3. Pick gallery photo #N strictly from live gallery XML tiles (retry gallery tap ONCE if still on composer)
+            target_idx = max(0, int(cfg.post_image_number) - 1)
+            deadline = time.monotonic() + 8.0
+            t_start = time.monotonic()
+            retried_gal = False
+            tiles: list[tuple[int, int]] = []
+            while time.monotonic() < deadline and not tiles:
+                if stop_check and stop_check():
+                    return "Đã dừng đăng bài"
+                try:
+                    gal_xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=1)
+                    tiles = _find_gallery_tiles(gal_xml, w, h, gal_cfg)
+                    if not tiles and not retried_gal and gal_pt and (time.monotonic() - t_start) >= 2.0 and "Bài viết mới" in gal_xml:
+                        retried_gal = True
+                        self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
+                        time.sleep(act_delay)
+                        continue
+                except Exception:
+                    pass
+                if not tiles:
+                    time.sleep(poll_s)
+            if not tiles:
+                raise MuMuError("Không tải được lưới ảnh trong thư viện khi đăng bài.")
+            safe_idx = min(target_idx, len(tiles) - 1)
+            pick_pt = tiles[safe_idx]
+            self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
             time.sleep(act_delay)
 
-        # 3. Pick gallery photo #N strictly from live gallery XML tiles (retry gallery tap ONCE if still on composer)
-        target_idx = max(0, int(cfg.post_image_number) - 1)
-        deadline = time.monotonic() + 8.0
-        t_start = time.monotonic()
-        retried_gal = False
-        tiles: list[tuple[int, int]] = []
-        while time.monotonic() < deadline and not tiles:
-            if stop_check and stop_check():
-                return "Đã dừng đăng bài"
-            try:
-                gal_xml = self.mumu.dump_ui_xml(serial, timeout=6, retries=1)
-                tiles = _find_gallery_tiles(gal_xml, w, h, gal_cfg)
-                if not tiles and not retried_gal and gal_pt and (time.monotonic() - t_start) >= 2.0 and "Bài viết mới" in gal_xml:
-                    retried_gal = True
-                    self.mumu.adb_tap(serial, gal_pt[0], gal_pt[1])
-                    time.sleep(act_delay)
-                    continue
-            except Exception:
-                pass
-            if not tiles:
-                time.sleep(poll_s)
-        if not tiles:
-            raise MuMuError("Không tải được lưới ảnh trong thư viện khi đăng bài.")
-        safe_idx = min(target_idx, len(tiles) - 1)
-        pick_pt = tiles[safe_idx]
-        self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
-        time.sleep(act_delay)
+            # 4. Wait until 'Thêm' button becomes clickable & enabled via verified selector
+            add_res = self.ui.wait_and_click(inst, "gallery.add", timeout=6.0, allow_ratio_fallback=False, stop_check=stop_check)
+            if not add_res.ok:
+                raise MuMuError("Không thấy nút 'Thêm' sáng lên sau khi chọn ảnh đăng bài.")
+            time.sleep(max(0.35, act_delay))
 
-        # 4. Wait until 'Thêm' button becomes clickable & enabled via verified selector
-        add_res = self.ui.wait_and_click(inst, "gallery.add", timeout=6.0, allow_ratio_fallback=False, stop_check=stop_check)
-        if not add_res.ok:
-            raise MuMuError("Không thấy nút 'Thêm' sáng lên sau khi chọn ảnh đăng bài.")
-        time.sleep(max(0.35, act_delay))
-
-        # 5. Locate actual EditText content box in composer XML and inject Vietnamese text
+        # 5. Locate actual EditText content box in composer XML, inject Vietnamese text, and VERIFY it landed
         # (NEVER call hide_keyboard here — ESC/BACK dismisses the composer bottom sheet!)
-        after_add_xml = self._safe_dump(serial, retries=3, timeout=8)
-        edit_pt = _find_edit_box(after_add_xml, min_y=int(h * 0.10), max_y=int(h * 0.72))
-        if not edit_pt:
-            raise MuMuError("Không tìm thấy ô nhập nội dung trong khung 'Bài viết mới'.")
-        self.mumu.adb_tap(serial, edit_pt[0], edit_pt[1])
-        time.sleep(poll_s)
-        self.mumu.input_unicode_text(inst, post_text)
+        if not text_already_filled:
+            after_add_xml = self._safe_dump(serial, retries=3, timeout=8)
+            edit_pt = _find_edit_box(after_add_xml, min_y=int(h * 0.10), max_y=int(h * 0.72))
+            if not edit_pt:
+                raise MuMuError("Không tìm thấy ô nhập nội dung trong khung 'Bài viết mới'.")
+
+            text_confirmed = False
+            for _paste_try in range(2):
+                if stop_check and stop_check():
+                    return "Đã dừng trước khi dán bài viết"
+                self.mumu.adb_tap(serial, edit_pt[0], edit_pt[1])
+                time.sleep(poll_s)
+                self.mumu.input_unicode_text(inst, post_text)
+
+                # Smart-poll until React Native EditText actually reflects the pasted text (prevents clicking 'Đăng' mid-paste)
+                verify_deadline = time.monotonic() + 3.5
+                while time.monotonic() < verify_deadline:
+                    if stop_check and stop_check():
+                        return "Đã dừng trước khi bấm Đăng"
+                    try:
+                        v_xml = self.mumu.dump_ui_xml(serial, timeout=4, retries=1, compressed=False)
+                        v_st = _inspect_composer_xml(v_xml, post_text, h)
+                        if v_st["has_text"]:
+                            text_confirmed = True
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(poll_s)
+                if text_confirmed:
+                    break
+            if not text_confirmed:
+                raise MuMuError("Đã dán nội dung nhưng ô nhập 'Bài viết mới' chưa nhận được chữ.")
+            # Brief settle beat for React Native onChangeText / ScrollView layout before hitting 'Đăng'
+            time.sleep(max(0.45, act_delay))
 
         if stop_check and stop_check():
             return "Đã dừng trước khi bấm Đăng"
 
-        # 6. Wait strictly until 'Đăng' ViewGroup becomes enabled=true & clickable=true (prevents disabled-text clicks)
-        pub_res = self.ui.wait_and_click(
-            inst,
-            "post.publish",
-            timeout=6.0,
-            allow_ratio_fallback=False,
-            stop_check=stop_check,
-        )
-        if not pub_res.ok:
-            raise MuMuError("Không tìm thấy nút 'Đăng' sáng (enabled=true) trong khung 'Bài viết mới'.")
+        # 6. Verified Publish Loop: tap 'Đăng' (safe lower bounds + blur focus + native Accessibility click)
+        #    and STRICTLY verify that 'Bài viết mới' closes or task-complete popup appears (never false-succeed!).
+        def _wait_composer_closed(wait_sec: float) -> tuple[bool, dict[str, Any]]:
+            deadline = time.monotonic() + wait_sec
+            extended_for_upload = False
+            last_st: dict[str, Any] = {"is_open": True, "has_task_popup": False}
+            while True:
+                if stop_check and stop_check():
+                    return False, last_st
+                try:
+                    c_xml = self.mumu.dump_ui_xml(serial, timeout=5, retries=1, compressed=False)
+                except Exception:
+                    c_xml = ""
+                if c_xml:
+                    last_st = _inspect_composer_xml(c_xml, post_text, h)
+                    if last_st["has_task_popup"] or not last_st["is_open"]:
+                        return True, last_st
+                    # If 'Đăng' turned disabled (uploading in progress), NEVER double-click — wait up to +10s!
+                    if last_st["publish_disabled"] and not extended_for_upload:
+                        extended_for_upload = True
+                        deadline = max(deadline, time.monotonic() + 10.0)
+                if time.monotonic() >= deadline:
+                    return False, last_st
+                time.sleep(poll_s)
+
+        published = False
+        for pub_attempt in range(1, 5):
+            if stop_check and stop_check():
+                return "Đã dừng trước khi bấm Đăng"
+
+            # Read fresh composer XML to inspect exact bounds & avoid clicking if already closed/uploading
+            live_xml = ""
+            try:
+                live_xml = self.mumu.dump_ui_xml(serial, timeout=5, retries=1, compressed=False)
+            except Exception:
+                pass
+            live_st = _inspect_composer_xml(live_xml, post_text, h) if live_xml else {}
+            if live_xml and (live_st.get("has_task_popup") or not live_st.get("is_open")):
+                published = True
+                break
+            if live_st.get("publish_disabled"):
+                closed, _ = _wait_composer_closed(10.0)
+                if closed:
+                    published = True
+                    break
+
+            safe_pt = live_st.get("publish_safe_pt")
+            neutral_pt = live_st.get("header_neutral_pt")
+
+            if pub_attempt == 1:
+                # Attempt 1: Safe lower-half tap on 'Đăng' (clears top drag-handle overlay y<=144)
+                if safe_pt:
+                    self.mumu.adb_tap(serial, safe_pt[0], safe_pt[1])
+                else:
+                    pub_res = self.ui.wait_and_click(
+                        inst,
+                        "post.publish",
+                        timeout=4.0,
+                        allow_ratio_fallback=False,
+                        stop_check=stop_check,
+                    )
+                    if not pub_res.ok:
+                        raise MuMuError("Không tìm thấy nút 'Đăng' sáng (enabled=true) trong khung 'Bài viết mới'.")
+            elif pub_attempt == 2:
+                # Attempt 2: Blur EditText focus via neutral header title 'Bài viết mới' (defeats RN keyboardShouldPersistTaps),
+                # then tap 'Đăng' at safe lower-half bounds.
+                if neutral_pt:
+                    self.mumu.adb_tap(serial, neutral_pt[0], neutral_pt[1])
+                    time.sleep(max(0.3, act_delay))
+                if safe_pt:
+                    self.mumu.adb_tap(serial, safe_pt[0], safe_pt[1])
+                else:
+                    self.ui.wait_and_click(inst, "post.publish", timeout=3.0, allow_ratio_fallback=False, stop_check=stop_check)
+            elif pub_attempt == 3:
+                # Attempt 3: Direct Android Accessibility click (u2 el.click()) — bypasses touch overlays & ScrollView focus!
+                clicked_native = False
+                hit = self.ui.find_element(serial, "post.publish", timeout=2.5, stop_check=stop_check)
+                if hit is not None:
+                    el, pt, _lbl, _is_xp = hit
+                    try:
+                        with self.mumu._get_serial_lock(serial):
+                            el.click()
+                        clicked_native = True
+                    except Exception:
+                        pass
+                    if not clicked_native:
+                        self.mumu.adb_tap(serial, pt[0], pt[1])
+                elif safe_pt:
+                    self.mumu.adb_tap(serial, safe_pt[0], safe_pt[1])
+            else:
+                # Attempt 4: Blur neutral header + native click fallback + safe tap
+                if neutral_pt:
+                    self.mumu.adb_tap(serial, neutral_pt[0], neutral_pt[1])
+                    time.sleep(max(0.3, act_delay))
+                hit = self.ui.find_element(serial, "post.publish", timeout=2.5, stop_check=stop_check)
+                if hit is not None:
+                    el, pt, _lbl, _is_xp = hit
+                    try:
+                        with self.mumu._get_serial_lock(serial):
+                            el.click()
+                    except Exception:
+                        self.mumu.adb_tap(serial, safe_pt[0] if safe_pt else pt[0], safe_pt[1] if safe_pt else pt[1])
+                elif safe_pt:
+                    self.mumu.adb_tap(serial, safe_pt[0], safe_pt[1])
+
+            closed, _ = _wait_composer_closed(2.4)
+            if closed:
+                published = True
+                break
+
+        if not published:
+            raise MuMuError("Đã dán nội dung nhưng bấm 'Đăng' chưa đóng được khung 'Bài viết mới' (bài chưa được đăng).")
 
         # 7. Wait for 'Chúc mừng! Đăng bài lần đầu tiên' real XML Button desc='Đóng' and dismiss cleanly
         dismissed = self.dismiss_overlay_popups(
@@ -1497,6 +1708,7 @@ class VBAPSmartMacro:
             in_res = self.ui.safe_input_text(inst, "search.input", target, input_mode="unicode", clear_first=False, timeout=4.0)
             if not in_res.ok:
                 raise MuMuError("Không tìm thấy ô nhập 'Tìm kiếm' trên màn hình SearchScreen.")
+            time.sleep(act_delay)
             self.mumu._adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=6)
 
             user_hit = self.ui.find_element(
