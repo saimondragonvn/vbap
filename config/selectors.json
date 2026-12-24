@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "app": {
     "package": "com.halotimesgroup.vbap.app",
     "launcher_activity": "com.halotimesgroup.vbap.app/com.halotimesgroup.vbap.SplashActivity"
@@ -35,6 +35,14 @@
     "Chỉ lần này",
     "Để sau",
     "Đã hiểu"
+  ],
+  "anr_dialog_hints": [
+    "application not responding",
+    "isn't responding",
+    "not responding",
+    "không phản hồi",
+    "aerr_wait",
+    "aerr_close"
   ],
   "elements": {
     "register.fullname": {
@@ -286,6 +294,25 @@
       "note": "LoginScreen submit button resourceId='submit-form' (verified live)",
       "selectors": [
         { "resourceId": "submit-form", "enabled": true }
+      ]
+    },
+    "anr.wait_button": {
+      "note": "Android system ANR dialog Wait button (1st ANR attempt)",
+      "selectors": [
+        { "resourceId": "android:id/aerr_wait" },
+        { "text": "Chờ" },
+        { "text": "Đợi" },
+        { "text": "Wait" },
+        { "text": "Chờ đợi" }
+      ]
+    },
+    "anr.close_button": {
+      "note": "Android system ANR dialog Close app button (repeated ANR / still frozen)",
+      "selectors": [
+        { "resourceId": "android:id/aerr_close" },
+        { "text": "Đóng ứng dụng" },
+        { "text": "Close app" },
+        { "text": "Buộc dừng" }
       ]
     }
   },

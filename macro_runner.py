@@ -151,6 +151,16 @@ class MultiMuMuMacroRunner:
         self._stop_event.clear()
         self._threads = []
         self._batch_size = max(1, len(instances))
+        if self._batch_size >= 2:
+            from mumu_controller import get_host_free_ram_gb
+
+            free_gb = get_host_free_ram_gb()
+            warn_gb = float((getattr(self.mumu, "anti_freeze", None) or {}).get("low_ram_warn_free_gb", 1.2))
+            if free_gb is not None and free_gb < warn_gb:
+                self._emit_log(
+                    f"[Cảnh báo RAM thấp] Máy tính chỉ còn trống {free_gb:.2f} GB RAM khi chạy {self._batch_size} máy ảo "
+                    "(dễ gây đơ / ANR). Nên chạy 1 máy/lần hoặc thu nhỏ cửa sổ để ổn định nhất."
+                )
         for idx, inst in enumerate(instances):
             start_delay = idx * max(0.0, float(options.instance_stagger_seconds))
             init_phase = f"Chờ khởi động ({start_delay:.1f}s)..." if start_delay > 0 else "Đang khởi chạy..."
@@ -292,9 +302,40 @@ class MultiMuMuMacroRunner:
         options: MacroOptions,
         loop_tag: str,
     ) -> str:
-        # Pre-rent safety guard + warm up persistent u2 server ONCE per VM (subsequent dumps take ~0.1s!)
+        # Pre-rent safety guard + anti-freeze setup (disable animations, ANR recovery, PSS memory check)
         self.mumu.connect(inst)
+        af = getattr(self.mumu, "anti_freeze", None) or {}
+        if bool(af.get("disable_animations_on_connect", True)) and hasattr(self.mumu, "optimize_device_for_low_ram"):
+            self.mumu.optimize_device_for_low_ram(inst.serial)
+
         cur_focus = self.mumu.get_current_focus(inst.serial)
+        if bool(af.get("anr_recovery_enabled", True)) and hasattr(self.mumu, "detect_anr_dialog"):
+            if self.mumu.detect_anr_dialog(inst.serial, focus_line=cur_focus, read_xml=False):
+                anr_res = self.mumu.recover_from_anr(inst)
+                self._emit_log(f"[{inst.name}] {loop_tag}Tự phục hồi ANR trước khi chạy: {anr_res}")
+                if anr_res == "anr_force_restarted":
+                    VBAPSmartMacro(self.mumu).logout_and_open_register(inst, stop_check=self._stop_event.is_set)
+                cur_focus = self.mumu.get_current_focus(inst.serial)
+
+        if cur_focus and "RegisterScreen" in cur_focus and hasattr(self.mumu, "get_app_pss_mb"):
+            max_pss = float(af.get("vbap_max_pss_mb", 550.0))
+            pss_mb = self.mumu.get_app_pss_mb(inst.serial)
+            if pss_mb is not None and pss_mb > max_pss:
+                if bool(af.get("trim_memory_on_health_check", True)):
+                    self.mumu.trim_app_memory(inst.serial)
+                if bool(af.get("restart_on_high_pss_on_register", True)):
+                    self._emit_log(
+                        f"[{inst.name}] {loop_tag}VBAP chiếm RAM cao ({pss_mb:.0f} MB > {max_pss:.0f} MB) "
+                        "→ khởi động lại app sạch trước khi thuê số để tránh đơ / ANR."
+                    )
+                    self.mumu.force_stop_and_relaunch(inst)
+                    VBAPSmartMacro(self.mumu).logout_and_open_register(inst, stop_check=self._stop_event.is_set)
+                    cur_focus = self.mumu.get_current_focus(inst.serial)
+                else:
+                    self._emit_log(
+                        f"[{inst.name}] {loop_tag}VBAP đang chiếm {pss_mb:.0f} MB PSS (> {max_pss:.0f} MB) → đã gọi trim-memory."
+                    )
+
         if cur_focus and "RegisterScreen" not in cur_focus:
             screen_short = cur_focus.split("/")[-1].rstrip("}")
             raise MuMuError(f"Chưa ở màn hình Đăng ký (đang ở {screen_short}) — hủy mua số để tránh tốn tiền.")

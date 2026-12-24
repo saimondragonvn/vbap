@@ -47,6 +47,7 @@ class RecoveryConfig:
     popup_retry_delay_seconds: float = 0.35
     step_retry_delay_seconds: float = 0.4
     relaunch_on_lost: bool = True
+    anr_recovery_enabled: bool = True
     checkpoint_dir: str = "data/checkpoints"
     error_log_dir: str = "logs/errors"
     recovery_home_screens: tuple[str, ...] = ("NEWSFEED", "PROFILE", "REGISTER")
@@ -81,6 +82,7 @@ class RecoveryConfig:
                 )
         homes = tuple(str(s) for s in (raw.get("recovery_home_screens") or ("NEWSFEED", "PROFILE", "REGISTER")))
         cps = tuple(str(c) for c in (raw.get("checkpoints") or ()))
+        anti_freeze = raw.get("anti_freeze") or {}
         return cls(
             max_retries=max(1, int(defaults.get("max_retries", 3))),
             step_timeout_seconds=max(1.0, float(defaults.get("step_timeout_seconds", 25.0))),
@@ -88,6 +90,7 @@ class RecoveryConfig:
             popup_retry_delay_seconds=max(0.0, float(defaults.get("popup_retry_delay_seconds", 0.35))),
             step_retry_delay_seconds=max(0.0, float(defaults.get("step_retry_delay_seconds", 0.4))),
             relaunch_on_lost=bool(defaults.get("relaunch_on_lost", True)),
+            anr_recovery_enabled=bool(anti_freeze.get("anr_recovery_enabled", True)),
             checkpoint_dir=str(defaults.get("checkpoint_dir", "data/checkpoints")),
             error_log_dir=str(defaults.get("error_log_dir", "logs/errors")),
             recovery_home_screens=homes,
@@ -217,6 +220,11 @@ class RecoveryRunner:
     ) -> str:
         serial = instance.serial
         for back_idx in range(1, self.config.max_back_presses + 1):
+            if self.config.anr_recovery_enabled:
+                anr_res = self._try_recover_anr(instance)
+                if anr_res:
+                    emit(f"Tầng 0 (ANR trong lúc thoát màn): {anr_res}")
+                    return self.driver.detect_current_screen(serial)
             self.driver.press_back_ui(serial)
             self._sleep_fn(min(0.45, self.config.step_retry_delay_seconds))
             screen = self.driver.detect_current_screen(serial)
@@ -229,6 +237,15 @@ class RecoveryRunner:
             self._sleep_fn(max(0.6, self.config.step_retry_delay_seconds))
             return self.driver.detect_current_screen(serial)
         return self.driver.detect_current_screen(serial)
+
+    def _try_recover_anr(self, instance: MuMuInstance) -> str | None:
+        handler = getattr(self.driver, "handle_anr_if_present", None)
+        if not callable(handler):
+            return None
+        try:
+            return handler(instance)
+        except Exception:
+            return None
 
     def run_steps(
         self,
@@ -335,6 +352,19 @@ class RecoveryRunner:
                         step_succeeded = True
                         break
 
+                    # Compute screen ONCE per recovery cycle (avoids redundant XML dumps on a lagging phone)
+                    cur_screen = self.driver.detect_current_screen(serial)
+
+                    # Tier 0: ANR Guard ("Ứng dụng không phản hồi" -> Wait once, then Force-Stop + Relaunch)
+                    if self.config.anr_recovery_enabled:
+                        low_err = str(exc).lower()
+                        anr_hint = any(h in low_err for h in ("anr", "không phản hồi", "not responding", "timeout"))
+                        anr_action = self._try_recover_anr(instance) if (anr_hint or cur_screen == "APP_NOT_RESPONDING") else None
+                        if anr_action:
+                            emit(f"Tầng 0 (ANR Guard): {anr_action} -> thử lại {step.name}")
+                            self._sleep_fn(self.config.step_retry_delay_seconds)
+                            continue
+
                     # Tier 1: Popup Guard
                     dismissed = self.driver.dismiss_blocking_popups(serial, max_attempts=2)
                     if dismissed:
@@ -343,7 +373,6 @@ class RecoveryRunner:
                         continue
 
                     # Tier 2: Roll back to step N-1 when lag swallowed the transition click
-                    cur_screen = self.driver.detect_current_screen(serial)
                     if step.prev_screens and cur_screen in step.prev_screens:
                         prev_spec = step_map.get(step.prev_step_name) if step.prev_step_name else None
                         if prev_spec is not None:

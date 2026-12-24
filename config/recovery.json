@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "defaults": {
     "max_retries": 3,
     "step_timeout_seconds": 25.0,
@@ -9,6 +9,20 @@
     "relaunch_on_lost": true,
     "checkpoint_dir": "data/checkpoints",
     "error_log_dir": "logs/errors"
+  },
+  "anti_freeze": {
+    "anr_recovery_enabled": true,
+    "disable_animations_on_connect": true,
+    "min_dump_interval_ms": 160,
+    "u2_wait_timeout_seconds": 6.0,
+    "anr_wait_before_force_close": 1,
+    "anr_window_seconds": 45.0,
+    "anr_wait_cooldown_seconds": 2.5,
+    "relaunch_cooldown_seconds": 1.5,
+    "vbap_max_pss_mb": 550,
+    "trim_memory_on_health_check": true,
+    "restart_on_high_pss_on_register": true,
+    "low_ram_warn_free_gb": 1.2
   },
   "recovery_home_screens": [
     "NEWSFEED",

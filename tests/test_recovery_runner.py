@@ -258,6 +258,89 @@ class TestRecoveryRunner(unittest.TestCase):
         self.assertIn("STEP_4_POST_DONE", loaded.checkpoints)
         self.assertTrue(loaded.policy_for("STEP_4_POST_DONE").sensitive)
         self.assertTrue(loaded.policy_for("STEP_5_CORN_DONE").sensitive)
+        self.assertTrue(loaded.anr_recovery_enabled)
+
+    def test_08_anr_detection_and_tier0_recovery(self) -> None:
+        # 1) UIDriver prioritizes APP_NOT_RESPONDING from focus or XML (even over normal activity)
+        stub = _StubMuMu(
+            focus="mCurrentFocus=Window{4cc3f52 u0 Application Not Responding: com.halotimesgroup.vbap.app}",
+            xml='<?xml version="1.0"?><hierarchy><node text="VBAP không phản hồi" /></hierarchy>',
+        )
+        drv = UIDriver(stub, error_log_dir=self.tmp_dir / "errors")
+        self.assertEqual(drv.detect_current_screen("127.0.0.1:16480", read_xml=False), "APP_NOT_RESPONDING")
+
+        stub.focus = "mCurrentFocus=Window{u0 com.halotimesgroup.vbap.app/RegisterScreen}"
+        stub.xml = '<?xml version="1.0"?><hierarchy><node resource-id="android:id/aerr_wait" text="Chờ" /></hierarchy>'
+        self.assertEqual(drv.detect_current_screen("127.0.0.1:16480"), "APP_NOT_RESPONDING")
+
+        # 2) Tier 0 ANR Guard fires BEFORE Tier 1 Popup Guard and recovers step
+        class _AnrFakeDriver(FakeDriver):
+            def __init__(self) -> None:
+                super().__init__(screens=["APP_NOT_RESPONDING", "NEWSFEED"])
+                self.anr_calls = 0
+
+            def handle_anr_if_present(self, instance: MuMuInstance, *, force_close: bool = False) -> str | None:
+                self.anr_calls += 1
+                return "anr_wait_recovered"
+
+        anr_drv = _AnrFakeDriver()
+        runner = RecoveryRunner(anr_drv, config=self.cfg, checkpoint_store=self.store, sleep_fn=lambda _s: None)
+        calls = {"n": 0}
+
+        def step_fn() -> str:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("dump_ui_xml timeout [ANR: Ứng dụng không phản hồi]")
+            return "recovered after ANR"
+
+        res = runner.run_steps(self.inst, [StepSpec(name="STEP_4_POST_DONE", action_fn=step_fn)])
+        self.assertTrue(res.ok)
+        self.assertEqual(anr_drv.anr_calls, 1)
+        self.assertEqual(anr_drv.dismiss_calls, 0)  # handled at Tier 0, didn't fall through to Popup Guard
+
+    def test_09_mumu_anr_wait_then_force_restart_and_throttle(self) -> None:
+        from mumu_controller import MuMuController
+
+        mc = MuMuController("adb", "missing_manager.exe")
+        mc.anti_freeze["anr_wait_before_force_close"] = 1
+        mc.anti_freeze["anr_wait_cooldown_seconds"] = 0.0
+        mc.anti_freeze["anr_window_seconds"] = 60.0
+        mc.anti_freeze["relaunch_cooldown_seconds"] = 0.0
+        mc.anti_freeze["min_dump_interval_ms"] = 80
+        cmds: list[list[str]] = []
+        taps: list[tuple[int, int]] = []
+        anr_state = {"still_anr": False}
+
+        mc.dump_ui_xml = lambda serial, **kw: (  # type: ignore[method-assign]
+            '<?xml version="1.0"?><hierarchy>'
+            '<node resource-id="android:id/aerr_wait" text="Chờ" bounds="[100,900][300,980]" clickable="true" />'
+            '<node resource-id="android:id/aerr_close" text="Đóng ứng dụng" bounds="[100,800][400,880]" clickable="true" />'
+            '</hierarchy>'
+        )
+        mc.adb_tap = lambda serial, x, y: taps.append((x, y))  # type: ignore[method-assign]
+        mc.get_current_focus = lambda serial: (  # type: ignore[method-assign]
+            "mCurrentFocus=Window{u0 Application Not Responding: vbap}" if anr_state["still_anr"] else "RegisterScreen"
+        )
+        mc._adb = lambda args, serial=None, timeout=15, _retry=True: (cmds.append(list(args)), "")[1]  # type: ignore[method-assign]
+
+        # 1st ANR -> taps aerr_wait and recovers cleanly
+        self.assertEqual(mc.recover_from_anr(self.inst), "anr_wait_recovered")
+        self.assertEqual(taps[-1], (200, 940))
+
+        # 2nd ANR inside 60s window -> taps aerr_close, force-stops & relaunches SplashActivity
+        anr_state["still_anr"] = True
+        self.assertEqual(mc.recover_from_anr(self.inst), "anr_force_restarted")
+        self.assertEqual(taps[-1], (250, 840))
+        self.assertTrue(any("force-stop" in c for c in cmds))
+        self.assertTrue(any("start" in c for c in cmds))
+
+        # Verify dump throttle enforces spacing >= 80ms
+        import time as _t
+
+        mc._last_dump_ts[self.inst.serial] = _t.monotonic()
+        t0 = _t.monotonic()
+        mc._throttle_dump(self.inst.serial)
+        self.assertGreaterEqual((_t.monotonic() - t0) * 1000.0, 60.0)
 
 
 if __name__ == "__main__":

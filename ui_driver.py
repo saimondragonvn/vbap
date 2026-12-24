@@ -64,9 +64,14 @@ class UIDriver(UIActions):
     def detect_current_screen(self, serial: str, *, xml_text: str | None = None, read_xml: bool = True) -> str:
         """
         Classify the active VBAP screen into a canonical state ID using u2 focus + lightweight XML.
-        Checks overlays/sheets BEFORE base Activity names so popups are never masked as NEWSFEED/PROFILE.
+        Checks ANR dialogs & overlays/sheets BEFORE base Activity names so freezes/popups are never masked.
         """
-        act = self._extract_activity(self.mumu.get_current_focus(serial))
+        focus = self.mumu.get_current_focus(serial)
+        low_focus = (focus or "").lower()
+        if any(h in low_focus for h in ("application not responding", "not responding", "không phản hồi")):
+            return "APP_NOT_RESPONDING"
+
+        act = self._extract_activity(focus)
         raw_xml = xml_text
         if raw_xml is None and read_xml:
             try:
@@ -76,6 +81,16 @@ class UIDriver(UIActions):
 
         low_xml = (raw_xml or "").lower()
         if low_xml:
+            anr_hints = self.selectors._data.get("anr_dialog_hints") or (
+                "application not responding",
+                "isn't responding",
+                "not responding",
+                "không phản hồi",
+                "aerr_wait",
+                "aerr_close",
+            )
+            if any(str(h).lower() in low_xml for h in anr_hints):
+                return "APP_NOT_RESPONDING"
             if "bạn đã hoàn thành nhiệm vụ" in low_xml:
                 return "POPUP_TASK_COMPLETE"
             if "hoàn thiện hồ sơ" in low_xml:
@@ -94,6 +109,13 @@ class UIDriver(UIActions):
                 return "UPDATE_DISPLAY_NAME"
 
         return ACTIVITY_TO_SCREEN_ID.get(act, "UNKNOWN")
+
+    def handle_anr_if_present(self, instance: MuMuInstance, *, force_close: bool = False) -> str | None:
+        """Detect and recover from Android 'App isn't responding' (ANR) dialog via Wait -> Force-Stop+Relaunch."""
+        serial = instance.serial
+        if not self.mumu.detect_anr_dialog(serial):
+            return None
+        return self.mumu.recover_from_anr(instance, force_close=force_close)
 
     def dismiss_blocking_popups(self, serial: str, *, max_attempts: int = 2) -> list[str]:
         """Attempt to close blocking overlays or system permission dialogs via real XML selectors."""

@@ -2,6 +2,20 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.16.2] — 2026-12-24 13:36:57
+- **Release**: `v1.16.2 — Fix-intermittent-android-anr-app-not-responding (2026-12-24)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.16.1`)
+- **Summary**: Fix intermittent Android ANR (App not responding): add Tier 0 ANR Guard (aerr_wait then force-stop+relaunch), dump_hierarchy throttle, non-blocking u2 configurator, auto-disable animations, PSS memory health check, host low-RAM warning (37/37 tests pass)
+- **Diff Stat**: `7 files changed, 484 insertions(+), 7 deletions(-)`
+- **Key Files**:
+- ~ `config/recovery.json` (modified)
+- ~ `config/selectors.json` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `recovery_runner.py` (modified)
+- ~ `tests/test_recovery_runner.py` (modified)
+- ~ `ui_driver.py` (modified)
+
 ## [v1.16.1] — 2026-12-24 13:12:26
 - **Release**: `v1.16.1 — Optimize-post-otp-smart-waits-config-performance (2026-12-24)`
 - **Level / Type**: `PATCH` / `perf` (from `v1.16.0`)

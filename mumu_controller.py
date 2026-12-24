@@ -111,6 +111,73 @@ def copy_to_windows_clipboard(text: str) -> None:
         )
 
 
+DEFAULT_VBAP_PACKAGE = "com.halotimesgroup.vbap.app"
+DEFAULT_VBAP_LAUNCHER = "com.halotimesgroup.vbap.app/com.halotimesgroup.vbap.SplashActivity"
+DEFAULT_RECOVERY_CFG_PATH = Path(__file__).resolve().parent / "config" / "recovery.json"
+ANR_HINTS = (
+    "application not responding",
+    "isn't responding",
+    "not responding",
+    "không phản hồi",
+    "aerr_wait",
+    "aerr_close",
+)
+
+
+def load_anti_freeze_config(path: str | Path = DEFAULT_RECOVERY_CFG_PATH) -> dict[str, Any]:
+    """Load ANR recovery and low-RAM anti-freeze parameters from `config/recovery.json`."""
+    defaults: dict[str, Any] = {
+        "anr_recovery_enabled": True,
+        "disable_animations_on_connect": True,
+        "min_dump_interval_ms": 160,
+        "u2_wait_timeout_seconds": 6.0,
+        "anr_wait_before_force_close": 1,
+        "anr_window_seconds": 45.0,
+        "anr_wait_cooldown_seconds": 2.5,
+        "relaunch_cooldown_seconds": 1.5,
+        "vbap_max_pss_mb": 550.0,
+        "trim_memory_on_health_check": True,
+        "restart_on_high_pss_on_register": True,
+        "low_ram_warn_free_gb": 1.2,
+    }
+    cfg_path = Path(path)
+    if not cfg_path.exists():
+        return defaults
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        section = raw.get("anti_freeze") if isinstance(raw, dict) else None
+        if isinstance(section, dict):
+            defaults.update({k: v for k, v in section.items() if k in defaults})
+    except (OSError, json.JSONDecodeError):
+        pass
+    return defaults
+
+
+def get_host_free_ram_gb() -> float | None:
+    """Return available Windows physical RAM in GB via GlobalMemoryStatusEx (<1ms, no subprocess)."""
+    try:
+        class _MemStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        st = _MemStatus()
+        st.dwLength = ctypes.sizeof(_MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return round(st.ullAvailPhys / (1024.0 ** 3), 2)
+    except Exception:
+        pass
+    return None
+
+
 def focus_mumu_window(main_wnd_hex: str) -> bool:
     """Bring the running MuMuPlayer window to the foreground on Windows."""
     if not main_wnd_hex:
@@ -157,6 +224,11 @@ class MuMuController:
         self._u2_failed: set[str] = set()
         self.use_u2: bool = _u2 is not None
         self._ui_actions: Any = None
+        # Anti-freeze & ANR watchdog state (config-driven from config/recovery.json)
+        self.anti_freeze: dict[str, Any] = load_anti_freeze_config()
+        self._last_dump_ts: dict[str, float] = {}
+        self._anr_history: dict[str, list[float]] = {}
+        self._optimized_serials: set[str] = set()
 
     @property
     def ui(self) -> Any:
@@ -311,6 +383,22 @@ class MuMuController:
             for attempt in range(2):
                 try:
                     dev = _u2.connect(serial)
+                    # Enforce non-blocking u2 timings so RN transitions never stall waiting for idle
+                    try:
+                        dev.settings["wait_timeout"] = float(self.anti_freeze.get("u2_wait_timeout_seconds", 6.0))
+                    except Exception:
+                        pass
+                    try:
+                        dev.jsonrpc.setConfigurator(
+                            {
+                                "waitForIdleTimeout": 0,
+                                "waitForSelectorTimeout": 0,
+                                "actionAcknowledgmentTimeout": 200,
+                                "scrollAcknowledgmentTimeout": 100,
+                            }
+                        )
+                    except Exception:
+                        pass
                     # Verify server responds and cache screen size
                     ws = dev.window_size()
                     if ws and len(ws) == 2 and ws[0] > 0 and ws[1] > 0:
@@ -416,6 +504,169 @@ class MuMuController:
         with self._get_serial_lock(serial):
             self._kill_remote_uia_pids(serial)
 
+    def optimize_device_for_low_ram(self, serial: str, *, force: bool = False) -> bool:
+        """Disable Android animations once per VM to prevent unfocused-window transition ANRs."""
+        if not force and not bool(self.anti_freeze.get("disable_animations_on_connect", True)):
+            return False
+        if not force and serial in self._optimized_serials:
+            return True
+        ok = True
+        for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+            try:
+                self._adb(["shell", "settings", "put", "global", key, "0"], serial=serial, timeout=6)
+            except MuMuError:
+                ok = False
+        if ok:
+            self._optimized_serials.add(serial)
+        return ok
+
+    def get_app_pss_mb(self, serial: str, package: str = DEFAULT_VBAP_PACKAGE) -> float | None:
+        """Read app TOTAL PSS memory (MB) from Android `dumpsys meminfo <package>`."""
+        try:
+            out = self._adb(["shell", "dumpsys", "meminfo", package], serial=serial, timeout=8)
+        except MuMuError:
+            return None
+        m = re.search(r"TOTAL PSS:\s*(\d+)", out)
+        if not m:
+            m = re.search(r"^\s*TOTAL\s+(\d+)\s+", out, re.MULTILINE)
+        return round(int(m.group(1)) / 1024.0, 1) if m else None
+
+    def trim_app_memory(
+        self,
+        serial: str,
+        package: str = DEFAULT_VBAP_PACKAGE,
+        level: str = "RUNNING_LOW",
+    ) -> bool:
+        """Request Android memory trim for `<package>` without closing the visible screen."""
+        try:
+            self._adb(["shell", "am", "send-trim-memory", package, level], serial=serial, timeout=6)
+            return True
+        except MuMuError:
+            return False
+
+    def force_stop_and_relaunch(
+        self,
+        instance: MuMuInstance,
+        package: str = DEFAULT_VBAP_PACKAGE,
+        component: str = DEFAULT_VBAP_LAUNCHER,
+        cooldown_seconds: float | None = None,
+    ) -> str:
+        """Cleanly force-stop a bloated/frozen app and cold-start its public launcher Activity."""
+        serial = instance.serial
+        wait_s = (
+            float(self.anti_freeze.get("relaunch_cooldown_seconds", 1.5))
+            if cooldown_seconds is None
+            else max(0.0, float(cooldown_seconds))
+        )
+        try:
+            self._adb(["shell", "am", "force-stop", package], serial=serial, timeout=8)
+        except MuMuError:
+            pass
+        if wait_s > 0:
+            time.sleep(wait_s)
+        self._adb(["shell", "am", "start", "-n", component], serial=serial, timeout=10)
+        return f"Đã khởi động lại {package}"
+
+    def detect_anr_dialog(
+        self,
+        serial: str,
+        *,
+        focus_line: str | None = None,
+        xml_text: str | None = None,
+        read_xml: bool = True,
+    ) -> bool:
+        """Return True if Android's 'App isn't responding' (ANR) dialog is currently displayed."""
+        fl = focus_line if focus_line is not None else ""
+        if focus_line is None:
+            try:
+                fl = self.get_current_focus(serial)
+            except Exception:
+                fl = ""
+        low_fl = fl.lower()
+        if any(h in low_fl for h in ("application not responding", "not responding", "không phản hồi")):
+            return True
+
+        raw_xml = xml_text
+        if raw_xml is None and read_xml:
+            try:
+                raw_xml = self.dump_ui_xml(serial, timeout=4, retries=1, compressed=True)
+            except Exception:
+                raw_xml = ""
+        low_xml = (raw_xml or "").lower()
+        return any(h in low_xml for h in ANR_HINTS)
+
+    def _tap_anr_button(self, serial: str, button_key: str, fallback_texts: tuple[str, ...]) -> bool:
+        """Tap ANR dialog button (`aerr_wait` / `aerr_close`) via direct ADB coordinates."""
+        try:
+            xml = self.dump_ui_xml(serial, timeout=4, retries=1, compressed=False)
+        except Exception:
+            return False
+        root = self._parse_xml_root(xml)
+        if root is None:
+            return False
+        target_rid = "android:id/aerr_wait" if button_key == "wait" else "android:id/aerr_close"
+        low_labels = {t.lower() for t in fallback_texts}
+        for node in root.iter("node"):
+            rid = (node.attrib.get("resource-id") or "").strip().lower()
+            txt = (node.attrib.get("text") or "").strip().lower()
+            if rid == target_rid or (txt in low_labels and node.attrib.get("clickable") == "true"):
+                pt = self._parse_bounds(node.attrib.get("bounds", ""))
+                if pt:
+                    self.adb_tap(serial, pt[0], pt[1])
+                    return True
+        return False
+
+    def recover_from_anr(
+        self,
+        instance: MuMuInstance,
+        *,
+        package: str = DEFAULT_VBAP_PACKAGE,
+        component: str = DEFAULT_VBAP_LAUNCHER,
+        force_close: bool = False,
+    ) -> str:
+        """
+        Staged ANR recovery:
+        1) First ANR inside `anr_window_seconds`: tap 'Chờ'/'Wait' (`aerr_wait`) and wait briefly.
+        2) Repeated or persistent ANR: tap 'Đóng ứng dụng'/'Close app' (`aerr_close`),
+           `am force-stop <package>`, pause, and relaunch `SplashActivity`.
+        """
+        serial = instance.serial
+        now = time.monotonic()
+        win_s = max(5.0, float(self.anti_freeze.get("anr_window_seconds", 45.0)))
+        wait_limit = max(0, int(self.anti_freeze.get("anr_wait_before_force_close", 1)))
+        wait_cd = max(0.0, float(self.anti_freeze.get("anr_wait_cooldown_seconds", 2.5)))
+
+        recent = [ts for ts in self._anr_history.get(serial, []) if (now - ts) <= win_s]
+        self._anr_history[serial] = recent
+
+        if not force_close and len(recent) < wait_limit:
+            tapped_wait = self._tap_anr_button(serial, "wait", ("chờ", "đợi", "wait", "chờ đợi"))
+            recent.append(now)
+            self._anr_history[serial] = recent
+            if tapped_wait:
+                if wait_cd > 0:
+                    time.sleep(wait_cd)
+                if not self.detect_anr_dialog(serial, read_xml=False):
+                    return "anr_wait_recovered"
+
+        # Persistent or repeated ANR -> close dialog cleanly and cold-restart bloated process
+        self._tap_anr_button(serial, "close", ("đóng ứng dụng", "close app", "buộc dừng"))
+        self._drop_u2_device(serial)
+        self.force_stop_and_relaunch(instance, package=package, component=component)
+        self._anr_history.pop(serial, None)
+        return "anr_force_restarted"
+
+    def _throttle_dump(self, serial: str) -> None:
+        """Space out back-to-back UI hierarchy dumps so React Native's UI thread never starves."""
+        min_ms = max(0, int(self.anti_freeze.get("min_dump_interval_ms", 160)))
+        if min_ms <= 0:
+            return
+        last = self._last_dump_ts.get(serial)
+        if last is not None:
+            gap = (min_ms / 1000.0) - (time.monotonic() - last)
+            if gap > 0:
+                time.sleep(min(0.35, gap))
+
     def dump_ui_xml(
         self,
         serial: str,
@@ -425,6 +676,7 @@ class MuMuController:
     ) -> str:
         """
         Fast, race-proof, self-healing UI XML dump:
+        - Throttles back-to-back dumps (`min_dump_interval_ms`) to prevent React Native ANR storms.
         - Primary path: persistent uiautomator2 HTTP server (`dump_hierarchy`, ~80-500ms, full XML,
           zero cold JVM boot, rock-solid in parallel across multiple MuMu VMs!).
         - Fallback path (only if uiautomator2 is missing/unavailable): single atomic ADB shell dump
@@ -435,13 +687,16 @@ class MuMuController:
         if dev is not None:
             last_u2_err = ""
             for attempt in range(max(1, retries)):
+                self._throttle_dump(serial)
                 try:
                     with self._get_serial_lock(serial):
                         xml_str = dev.dump_hierarchy(compressed=compressed)
+                    self._last_dump_ts[serial] = time.monotonic()
                     if xml_str and "<?xml" in xml_str:
                         return xml_str
                     last_u2_err = "XML rỗng từ uiautomator2"
                 except Exception as exc:
+                    self._last_dump_ts[serial] = time.monotonic()
                     last_u2_err = str(exc)
                     # Try reconnecting persistent u2 server once if socket/process dropped
                     if attempt == 0:
@@ -451,8 +706,14 @@ class MuMuController:
                             break
                 if attempt + 1 < retries:
                     time.sleep(0.15 + attempt * 0.15)
+            anr_tag = ""
+            try:
+                if self.detect_anr_dialog(serial, read_xml=False):
+                    anr_tag = " [ANR: Ứng dụng không phản hồi]"
+            except Exception:
+                pass
             if dev is not None:
-                raise MuMuError(f"Không dump được UI hiện tại (u2): {last_u2_err}")
+                raise MuMuError(f"Không dump được UI hiện tại (u2): {last_u2_err}{anr_tag}")
 
         # Fallback path: atomic single-command ADB shell dump (used only if u2 unavailable)
         last_err = ""
