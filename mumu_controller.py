@@ -1545,29 +1545,6 @@ class MuMuController:
         # Fallback for plain ASCII
         self._adb(["shell", "input", "text", self._escape_adb_text(text)], serial=instance.serial)
 
-    def tap_resend_otp_if_available(self, instance: MuMuInstance) -> bool:
-        """
-        Try tapping 'Gửi lại mã' / 'Gửi lại OTP' on VBAP's OTP verification screen when enabled.
-        Returns True if the resend button was found and tapped.
-        """
-        try:
-            res = self.ui.click_element(
-                instance,
-                [
-                    {"descriptionContains": "Gửi lại mã", "clickable": True, "enabled": True},
-                    {"textContains": "Gửi lại mã", "enabled": True},
-                    {"descriptionContains": "Gửi lại OTP", "clickable": True, "enabled": True},
-                    {"textContains": "Gửi lại OTP", "enabled": True},
-                ],
-                timeout=1.0,
-                retries=1,
-                allow_ratio_fallback=False,
-                capture_on_error=False,
-            )
-            return bool(res.ok)
-        except Exception:
-            return False
-
     def ensure_register_screen_for_retry(
         self,
         instance: MuMuInstance,
@@ -1592,7 +1569,6 @@ class MuMuController:
                 on_otp = (
                     "otp-input-container" in low_xml
                     or "nhập mã xác minh" in low_xml
-                    or "gửi lại mã" in low_xml
                 )
                 if has_phone and not on_otp:
                     # Re-fill only if fields were wiped when backing out of OTP screen
@@ -1678,7 +1654,7 @@ class MuMuController:
                     return None
                 xml_text = self.dump_ui_xml(instance.serial, timeout=3, retries=1, compressed=True)
                 low_xml = xml_text.lower()
-                if "otp-input-container" in low_xml or "nhập mã xác minh" in low_xml or "gửi lại mã" in low_xml:
+                if "otp-input-container" in low_xml or "nhập mã xác minh" in low_xml:
                     return None
                 for hint in duplicate_hints:
                     if hint in low_xml:
@@ -1713,7 +1689,6 @@ class MuMuController:
                 still_on_otp = (
                     "otp-input-container" in xml_text
                     or "Nhập mã xác minh" in xml_text
-                    or "Gửi lại mã" in xml_text
                 )
                 if not still_on_otp:
                     return True, "Đã xác nhận OTP thành công (rời màn hình OTP)"

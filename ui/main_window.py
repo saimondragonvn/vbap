@@ -1435,8 +1435,6 @@ class VBAPStudioWindow(QMainWindow):
             no_number_max_wait_seconds=self.cfg.no_number_max_wait_seconds,
             no_number_max_retries=self.cfg.no_number_max_retries,
             timeout_retry_cooldown_seconds=self.cfg.timeout_retry_cooldown_seconds,
-            otp_resend_after_seconds=self.cfg.otp_resend_after_seconds,
-            otp_max_resends=self.cfg.otp_max_resends,
             loops=loops,
             infinite_loop=infinite,
             loop_delay_seconds=loop_delay,

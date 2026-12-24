@@ -116,8 +116,6 @@ class AppConfig:
     no_number_max_wait_seconds: float = 60.0
     no_number_max_retries: int = 0
     timeout_retry_cooldown_seconds: float = 5.0
-    otp_resend_after_seconds: float = 65.0
-    otp_max_resends: int = 1
     max_fallback_price: int = 0
 
     @property
@@ -162,8 +160,6 @@ def load_config() -> AppConfig:
     no_number_max_wait_seconds = _parse_float_env("NO_NUMBER_MAX_WAIT_SECONDS", 60.0, minimum=no_number_wait_seconds)
     no_number_max_retries = _parse_int_env("NO_NUMBER_MAX_RETRIES", 0, minimum=0)
     timeout_retry_cooldown_seconds = _parse_float_env("TIMEOUT_RETRY_COOLDOWN_SECONDS", 5.0, minimum=0.0)
-    otp_resend_after_seconds = _parse_float_env("OTP_RESEND_AFTER_SECONDS", 65.0, minimum=0.0)
-    otp_max_resends = _parse_int_env("OTP_MAX_RESENDS", 1, minimum=0)
     max_fallback_price = _parse_int_env("MAX_FALLBACK_PRICE", 0, minimum=0)
     return AppConfig(
         api_key=api_key,
@@ -191,7 +187,5 @@ def load_config() -> AppConfig:
         no_number_max_wait_seconds=no_number_max_wait_seconds,
         no_number_max_retries=no_number_max_retries,
         timeout_retry_cooldown_seconds=timeout_retry_cooldown_seconds,
-        otp_resend_after_seconds=otp_resend_after_seconds,
-        otp_max_resends=otp_max_resends,
         max_fallback_price=max_fallback_price,
     )

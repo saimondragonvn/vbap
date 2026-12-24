@@ -47,7 +47,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fallback-services", type=str, default=None, help="Danh sách serviceId dự phòng, VD: 34")
     p.add_argument("--no-number-wait", type=float, default=None, help="Giây chờ ban đầu khi kho hết số (mặc định: 15)")
     p.add_argument("--no-number-retries", type=int, default=None, help="Số vòng chờ tối đa khi kho hết số (mặc định: 0 = chờ vô hạn đến khi có số)")
-    p.add_argument("--resend-after", type=float, default=None, help="Giây chờ trước khi bấm 'Gửi lại mã' trên app (mặc định: 65, 0=tắt)")
     p.add_argument("--mmor", type=str, default=None, help="Tên hoặc đường dẫn file macro .mmor (VD: VBAP(1).mmor)")
     p.add_argument("--mmor-speed", type=float, default=1.0, help="Tốc độ chạy macro .mmor (mặc định: 1.0)")
     p.add_argument("--no-mmor", action="store_true", help="Không tự chạy macro .mmor sau khi xác nhận OTP")
@@ -238,8 +237,6 @@ def main() -> int:
                 no_number_max_wait_seconds=cfg.no_number_max_wait_seconds,
                 no_number_max_retries=args.no_number_retries if args.no_number_retries is not None else cfg.no_number_max_retries,
                 timeout_retry_cooldown_seconds=cfg.timeout_retry_cooldown_seconds,
-                otp_resend_after_seconds=args.resend_after if args.resend_after is not None else cfg.otp_resend_after_seconds,
-                otp_max_resends=cfg.otp_max_resends,
                 loops=max(1, args.loops),
                 infinite_loop=args.infinite,
                 loop_delay_seconds=max(0.0, args.loop_delay),

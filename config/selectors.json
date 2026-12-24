@@ -90,7 +90,7 @@
       "min_y_ratio": 0.4375
     },
     "otp.input": {
-      "note": "Step 5: OTP container; ratio fallback only if countdown stalls accessibility bridge",
+      "note": "Step 5: OTP container (live-verified on vbap1/vbap2: rid='otp-input-container' clk=true bounds=[185,345][715,453])",
       "selectors": [
         { "resourceId": "otp-input-container" },
         { "resourceId": "field/code" }
@@ -232,11 +232,12 @@
       ]
     },
     "post.publish": {
-      "note": "Step 7.4: Composer ViewGroup desc='Đăng' (MUST require enabled=true & clickable=true; verified live)",
+      "note": "Step 7.4: Composer ViewGroup desc='Đăng' (MUST require enabled=true & clickable=true; y_ratio_in_bounds=0.65 clears top overlay y<=144)",
       "selectors": [
         { "description": "Đăng", "clickable": true, "enabled": true }
       ],
-      "max_y_ratio": 0.24
+      "max_y_ratio": 0.24,
+      "y_ratio_in_bounds": 0.65
     },
     "newsfeed.search_button": {
       "note": "Step 7.5: NewsfeedScreen header Button desc='Tìm kiếm' (verified live)",

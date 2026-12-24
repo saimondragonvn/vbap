@@ -101,7 +101,7 @@ class UIDriver(UIActions):
                 return "GALLERY_SHEET"
             if "design_bottom_sheet" in low_xml and ("bài viết mới" in low_xml or "nhập nội dung" in low_xml):
                 return "COMPOSER_NEW_POST"
-            if "otp-input-container" in low_xml or "nhập mã xác minh" in low_xml or "gửi lại mã" in low_xml:
+            if "otp-input-container" in low_xml or "nhập mã xác minh" in low_xml:
                 return "OTP_VERIFY"
             if "register-phone" in low_xml or "register-fullname" in low_xml:
                 return "REGISTER"

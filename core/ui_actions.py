@@ -10,10 +10,12 @@ Design goals for 8GB RAM hosts:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,20 +24,26 @@ from typing import TYPE_CHECKING, Any, Callable
 if TYPE_CHECKING:
     from mumu_controller import MuMuController, MuMuInstance
 
+logger = logging.getLogger("vbap.ui_actions")
+
 DEFAULT_SELECTORS_PATH = Path(__file__).resolve().parent.parent / "config" / "selectors.json"
 DEFAULT_ERROR_LOG_DIR = Path(__file__).resolve().parent.parent / "logs" / "errors"
+DEFAULT_DEBUG_CLICK_DIR = Path(__file__).resolve().parent.parent / "logs" / "debug_clicks"
 
 
 @dataclass(frozen=True)
 class ActionResult:
     ok: bool
-    method: str  # "u2_selector" | "u2_xpath" | "ratio_fallback" | "intent" | "failed"
+    method: str  # "u2_selector" | "u2_xpath" | "tier1_u2_click" | "tier2_adb_tap" | "tier3_adb_swipe" | "single_shot_locked" | "ratio_fallback" | "intent" | "failed"
     selector_key: str
     label: str = ""
     point: tuple[int, int] | None = None
     elapsed_ms: float = 0.0
     error_artifacts: dict[str, str] | None = None
     message: str = ""
+    bounds: tuple[int, int, int, int] | None = None
+    tier_used: int = 0
+    verified: bool = False
 
 
 class SelectorStore:
@@ -130,10 +138,20 @@ class UIActions:
         mumu: MuMuController,
         selectors_path: str | Path = DEFAULT_SELECTORS_PATH,
         error_log_dir: str | Path = DEFAULT_ERROR_LOG_DIR,
+        debug_click_dir: str | Path = DEFAULT_DEBUG_CLICK_DIR,
     ):
         self.mumu = mumu
         self.selectors = SelectorStore(selectors_path)
         self.error_log_dir = Path(error_log_dir)
+        self.debug_click_dir = Path(debug_click_dir)
+        self._single_shot_locks: set[str] = set()
+
+    def reset_single_shot(self, key: str | None = None) -> None:
+        """Clear one or all single-shot click locks (e.g. when starting a brand-new phone order)."""
+        if key is None:
+            self._single_shot_locks.clear()
+        else:
+            self._single_shot_locks.discard(key)
 
     def screen_size(self, serial: str) -> tuple[int, int]:
         """Return live internal Android `(width, height)` via u2 or `wm size` (no hardcoded default)."""
@@ -478,6 +496,696 @@ class UIActions:
             timeout=timeout,
             retries=retries,
             **kwargs,
+        )
+
+    @staticmethod
+    def _node_matches_spec(attrib: dict[str, str], spec: dict[str, Any]) -> bool:
+        rid = (attrib.get("resource-id") or "").strip()
+        txt = (attrib.get("text") or "").strip()
+        desc = (attrib.get("content-desc") or "").strip()
+        cls = (attrib.get("class") or "").strip()
+        is_en = attrib.get("enabled", "true") == "true"
+        is_clk = attrib.get("clickable") == "true"
+
+        if "resourceId" in spec:
+            want_rid = str(spec["resourceId"]).strip()
+            if rid != want_rid and not rid.endswith(f":id/{want_rid}"):
+                return False
+        if "resourceIdMatches" in spec and not re.search(str(spec["resourceIdMatches"]), rid):
+            return False
+        if "text" in spec and txt != str(spec["text"]):
+            return False
+        if "textContains" in spec and str(spec["textContains"]).lower() not in txt.lower():
+            return False
+        if "textMatches" in spec and not re.search(str(spec["textMatches"]), txt):
+            return False
+        if "description" in spec and desc != str(spec["description"]):
+            return False
+        if "descriptionContains" in spec and str(spec["descriptionContains"]).lower() not in desc.lower():
+            return False
+        if "descriptionMatches" in spec and not re.search(str(spec["descriptionMatches"]), desc):
+            return False
+        if "className" in spec and cls != str(spec["className"]):
+            return False
+        if "enabled" in spec and is_en != bool(spec["enabled"]):
+            return False
+        if "clickable" in spec and is_clk != bool(spec["clickable"]):
+            return False
+        return True
+
+    def _resolve_clickable_from_xml(
+        self,
+        xml_text: str,
+        specs: list[dict[str, Any]],
+        *,
+        screen_w: int,
+        screen_h: int,
+        min_y: int = 0,
+        max_y: int | None = None,
+        prefer_bottom: bool = False,
+        max_parent_levels: int = 3,
+    ) -> dict[str, Any] | None:
+        """
+        Match selector in raw XML and walk up to `max_parent_levels` ancestors if the matched
+        leaf node (e.g. React Native TextView) has clickable='false' while its parent owns the click.
+        """
+        if not xml_text:
+            return None
+        idx = xml_text.find("<?xml")
+        if idx != -1:
+            xml_text = xml_text[idx:]
+        try:
+            root = ET.fromstring(xml_text)
+        except ET.ParseError:
+            return None
+
+        parent_map: dict[ET.Element, ET.Element] = {
+            child: parent for parent in root.iter("node") for child in parent
+        }
+        hi_y = screen_h if max_y is None else max_y
+
+        for spec in specs:
+            if "xpath" in spec:
+                continue
+            # Also try a relaxed copy without `clickable=True` so we can parent-walk from non-clickable TextViews
+            probe_specs = [spec]
+            if spec.get("clickable") is True:
+                relaxed = {k: v for k, v in spec.items() if k != "clickable"}
+                if relaxed:
+                    probe_specs.append(relaxed)
+
+            for p_spec in probe_specs:
+                matches: list[dict[str, Any]] = []
+                for node in root.iter("node"):
+                    if not self._node_matches_spec(node.attrib, p_spec):
+                        continue
+                    rect = _bounds_to_rect(node.attrib.get("bounds", ""))
+                    if not rect:
+                        continue
+                    cx, cy = _rect_center(rect)
+                    if cy < min_y or cy > hi_y:
+                        continue
+
+                    target_node = node
+                    target_rect = rect
+                    walk_depth = 0
+                    if target_node.attrib.get("clickable") != "true":
+                        cur = node
+                        for depth in range(1, max_parent_levels + 1):
+                            anc = parent_map.get(cur)
+                            if anc is None:
+                                break
+                            anc_rect = _bounds_to_rect(anc.attrib.get("bounds", ""))
+                            if anc_rect and anc.attrib.get("clickable") == "true" and anc.attrib.get("enabled", "true") == "true":
+                                aw, ah = anc_rect[2] - anc_rect[0], anc_rect[3] - anc_rect[1]
+                                # Skip root fullscreen containers
+                                if not (aw >= int(screen_w * 0.96) and ah >= int(screen_h * 0.85)):
+                                    target_node = anc
+                                    target_rect = anc_rect
+                                    walk_depth = depth
+                                    break
+                            cur = anc
+
+                    lbl = (
+                        (target_node.attrib.get("content-desc") or "").strip()
+                        or (node.attrib.get("content-desc") or "").strip()
+                        or (node.attrib.get("text") or "").strip()
+                        or (target_node.attrib.get("resource-id") or "").strip()
+                        or "element"
+                    )
+                    matches.append(
+                        {
+                            "bounds": target_rect,
+                            "center": _rect_center(target_rect),
+                            "label": lbl,
+                            "clickable": target_node.attrib.get("clickable") == "true",
+                            "enabled": target_node.attrib.get("enabled", "true") == "true",
+                            "walk_depth": walk_depth,
+                            "target_desc": (target_node.attrib.get("content-desc") or "").strip(),
+                            "target_rid": (target_node.attrib.get("resource-id") or "").strip(),
+                        }
+                    )
+                if matches:
+                    matches.sort(key=lambda item: item["center"][1], reverse=prefer_bottom)
+                    return matches[0]
+        return None
+
+    def _capture_debug_click_artifact(
+        self,
+        serial: str,
+        selector_key: str,
+        point: tuple[int, int] | None,
+        bounds: tuple[int, int, int, int] | None,
+        note: str = "",
+    ) -> dict[str, str]:
+        """Save XML dump + annotated PNG (red bounding box + crosshair at (cx, cy)) into `logs/debug_clicks/`."""
+        self.debug_click_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        base = self.debug_click_dir / f"{stamp}_{_safe_tag(selector_key)}"
+        saved: dict[str, str] = {}
+
+        # 1. XML hierarchy dump
+        try:
+            xml_text = self.mumu.dump_ui_xml(serial, timeout=6, retries=1, compressed=False)
+            xml_path = base.with_suffix(".xml")
+            xml_path.write_text(xml_text, encoding="utf-8")
+            saved["xml"] = str(xml_path)
+        except Exception:
+            pass
+
+        # 2. Screenshot PNG with red rectangle around bounds + red crosshair around (cx, cy)
+        png_path = base.with_suffix(".png")
+        pil_img = None
+        try:
+            dev = self.mumu.get_u2_device(serial)
+            if dev is not None:
+                with self.mumu._get_serial_lock(serial):
+                    pil_img = dev.screenshot()
+        except Exception:
+            pil_img = None
+
+        if pil_img is None:
+            try:
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                proc = subprocess.run(
+                    [self.mumu.adb_path, "-s", serial, "exec-out", "screencap", "-p"],
+                    capture_output=True,
+                    timeout=8,
+                    creationflags=creationflags,
+                )
+                if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG"):
+                    png_path.write_bytes(proc.stdout)
+                    try:
+                        from PIL import Image
+
+                        pil_img = Image.open(png_path)
+                        pil_img.load()
+                    except Exception:
+                        saved["png"] = str(png_path)
+                        return saved
+            except Exception:
+                pass
+
+        if pil_img is not None:
+            try:
+                from PIL import ImageDraw
+
+                img = pil_img.convert("RGB")
+                draw = ImageDraw.Draw(img)
+                if bounds is not None:
+                    draw.rectangle(bounds, outline=(239, 68, 68), width=4)
+                if point is not None:
+                    cx, cy = point
+                    r = 18
+                    draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(239, 68, 68), width=3)
+                    draw.line((cx - r - 8, cy, cx + r + 8, cy), fill=(239, 68, 68), width=3)
+                    draw.line((cx, cy - r - 8, cx, cy + r + 8), fill=(239, 68, 68), width=3)
+                img.save(str(png_path))
+                img.close()
+                saved["png"] = str(png_path)
+            except Exception:
+                try:
+                    pil_img.save(str(png_path))
+                    saved["png"] = str(png_path)
+                except Exception:
+                    pass
+            finally:
+                try:
+                    pil_img.close()
+                except Exception:
+                    pass
+
+        if note:
+            saved["note"] = note
+        return saved
+
+    def _check_post_click_verified(
+        self,
+        serial: str,
+        selector_key_or_spec: str | dict[str, Any] | list[dict[str, Any]],
+        *,
+        expect_gone: bool,
+        expect_appear: str | dict[str, Any] | list[dict[str, Any]] | None,
+        verify_fn: Callable[[], bool] | None,
+        wait_timeout: float,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Poll screen state up to `wait_timeout` to verify that a click genuinely took effect."""
+        deadline = time.monotonic() + max(0.2, float(wait_timeout))
+        while True:
+            if stop_check and stop_check():
+                return False
+            if verify_fn is not None:
+                try:
+                    if verify_fn():
+                        return True
+                except Exception:
+                    pass
+            if expect_appear is not None:
+                if self.find_element(serial, expect_appear, timeout=0.0) is not None:
+                    return True
+            if expect_gone:
+                if self.find_element(serial, selector_key_or_spec, timeout=0.0) is None:
+                    return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.2, remaining))
+
+    def smart_click(
+        self,
+        instance: MuMuInstance,
+        selector_key_or_spec: str | dict[str, Any] | list[dict[str, Any]],
+        *,
+        timeout: float = 5.0,
+        settle_delay: float = 0.25,
+        min_y_ratio: float | None = None,
+        max_y_ratio: float | None = None,
+        y_ratio_in_bounds: float | None = None,
+        require_clickable: bool = False,
+        prefer_bottom: bool = False,
+        allow_hide_keyboard: bool = True,
+        expect_gone: bool = False,
+        expect_appear: str | dict[str, Any] | list[dict[str, Any]] | None = None,
+        verify_fn: Callable[[], bool] | None = None,
+        verify_timeout: float = 1.4,
+        single_shot: bool = False,
+        single_shot_key: str | None = None,
+        on_log: Callable[[str], None] | None = None,
+        capture_on_error: bool = True,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> ActionResult:
+        """
+        Window-independent 3-tier resilient click engine with post-click verification and single-shot guard:
+          - Pre-check: wait for element -> settle 0.2-0.3s -> auto-hide IME if covering bounds.
+          - Tier 1: u2 `.click()` (auto-walks up <= 3 parent levels if matched leaf is non-clickable TextView).
+          - Tier 2: ADB physical `input tap cx cy` computed dynamically from live element `bounds`.
+          - Tier 3: ADB short touch `input swipe cx cy cx cy 80` for stubborn React Native buttons.
+          - Single-shot protection (`single_shot=True`): locks after confirmed dispatch so OTP submit can NEVER fire twice.
+          - On total failure: captures red-boxed PNG + XML into `logs/debug_clicks/`.
+        """
+        t0 = time.perf_counter()
+        self.mumu.connect(instance)
+        serial = instance.serial
+        key, specs, _fallback, cfg_min_y, cfg_max_y = self._resolve_spec(selector_key_or_spec)
+        entry = self.selectors.element(key) if isinstance(selector_key_or_spec, str) else {}
+        lo_y_r = cfg_min_y if min_y_ratio is None else float(min_y_ratio)
+        hi_y_r = cfg_max_y if max_y_ratio is None else float(max_y_ratio)
+        y_in_b = (
+            float(y_ratio_in_bounds)
+            if y_ratio_in_bounds is not None
+            else float(entry.get("y_ratio_in_bounds", 0.5))
+        )
+        y_in_b = max(0.15, min(0.85, y_in_b))
+        shot_lock_id = single_shot_key or f"{serial}:{key}"
+        has_verify = bool(expect_gone or expect_appear is not None or verify_fn is not None)
+
+        def _emit(msg: str) -> None:
+            logger.info(msg)
+            if on_log is not None:
+                try:
+                    on_log(msg)
+                except Exception:
+                    pass
+
+        # 0. Single-shot lock guard (hard lock against duplicate OTP dispatch)
+        if single_shot:
+            if shot_lock_id in self._single_shot_locks:
+                msg = f"[SMART_CLICK] [KHÓA SINGLE_SHOT: {key}] Đã bấm trước đó -> chặn bấm lặp bảo vệ số thuê"
+                _emit(msg)
+                return ActionResult(
+                    ok=True,
+                    method="single_shot_locked",
+                    selector_key=key,
+                    label=key,
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                    message=msg,
+                    tier_used=0,
+                    verified=True,
+                )
+            # If expected target screen already appeared before clicking, lock & skip click!
+            already_done = False
+            if verify_fn is not None:
+                try:
+                    already_done = bool(verify_fn())
+                except Exception:
+                    already_done = False
+            elif expect_appear is not None:
+                already_done = self.find_element(serial, expect_appear, timeout=0.0) is not None
+            if already_done:
+                self._single_shot_locks.add(shot_lock_id)
+                msg = f"[SMART_CLICK] [KHÓA SINGLE_SHOT: {key}] Trạng thái đích đã xuất hiện sẵn -> khóa không bấm lại"
+                _emit(msg)
+                return ActionResult(
+                    ok=True,
+                    method="single_shot_locked",
+                    selector_key=key,
+                    label=key,
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                    message=msg,
+                    tier_used=0,
+                    verified=True,
+                )
+
+        # 1. Locate element (u2 fast lookup -> XML + 3-level parent walk)
+        w, h = self.screen_size(serial)
+        min_y_px = int(round(h * lo_y_r))
+        max_y_px = int(round(h * hi_y_r))
+
+        def _locate(wait_s: float) -> tuple[Any | None, tuple[int, int, int, int] | None, str, bool, bool, int, str, str]:
+            """Return (u2_el, bounds, label, is_clickable, is_enabled, walk_depth, target_desc, target_rid)."""
+            hit = self.find_element(
+                serial,
+                selector_key_or_spec,
+                timeout=wait_s,
+                min_y_ratio=lo_y_r,
+                max_y_ratio=hi_y_r,
+                require_clickable=require_clickable,
+                prefer_bottom=prefer_bottom,
+                stop_check=stop_check,
+            )
+            if hit is not None:
+                el, pt, lbl, _is_xp = hit
+                info = {}
+                try:
+                    info = el.info or {}
+                except Exception:
+                    info = {}
+                rect = _bounds_to_rect(info.get("bounds")) or (pt[0] - 10, pt[1] - 10, pt[0] + 10, pt[1] + 10)
+                is_clk = bool(info.get("clickable", True))
+                is_en = bool(info.get("enabled", True))
+                if not is_clk:
+                    # Matched non-clickable leaf (Type B) -> walk up <= 3 parent levels in XML!
+                    try:
+                        xml_now = self.mumu.dump_ui_xml(serial, timeout=4, retries=1, compressed=False)
+                        xml_hit = self._resolve_clickable_from_xml(
+                            xml_now,
+                            specs,
+                            screen_w=w,
+                            screen_h=h,
+                            min_y=min_y_px,
+                            max_y=max_y_px,
+                            prefer_bottom=prefer_bottom,
+                            max_parent_levels=3,
+                        )
+                        if xml_hit is not None:
+                            return (
+                                el,
+                                xml_hit["bounds"],
+                                xml_hit["label"],
+                                bool(xml_hit["clickable"]),
+                                bool(xml_hit["enabled"]),
+                                int(xml_hit["walk_depth"]),
+                                str(xml_hit["target_desc"]),
+                                str(xml_hit["target_rid"]),
+                            )
+                    except Exception:
+                        pass
+                return el, rect, lbl, is_clk, is_en, 0, str(info.get("contentDescription") or ""), str(info.get("resourceName") or "")
+
+            # Fallback: XML hierarchy scan with 3-level parent walk (covers disabled u2 or non-clickable leaf)
+            try:
+                xml_now = self.mumu.dump_ui_xml(serial, timeout=5, retries=1, compressed=False)
+                xml_hit = self._resolve_clickable_from_xml(
+                    xml_now,
+                    specs,
+                    screen_w=w,
+                    screen_h=h,
+                    min_y=min_y_px,
+                    max_y=max_y_px,
+                    prefer_bottom=prefer_bottom,
+                    max_parent_levels=3,
+                )
+                if xml_hit is not None:
+                    return (
+                        None,
+                        xml_hit["bounds"],
+                        xml_hit["label"],
+                        bool(xml_hit["clickable"]),
+                        bool(xml_hit["enabled"]),
+                        int(xml_hit["walk_depth"]),
+                        str(xml_hit["target_desc"]),
+                        str(xml_hit["target_rid"]),
+                    )
+            except Exception:
+                pass
+            return None, None, key, False, False, 0, "", ""
+
+        el, bounds, label, is_clk, is_en, walk_depth, target_desc, target_rid = _locate(timeout)
+        if bounds is None:
+            _emit(f"[KHÔNG TÌM THẤY selector={key}] [bounds=None] [Tầng=0] [THẤT BẠI]")
+            artifacts = (
+                self._capture_debug_click_artifact(serial, key, None, None, note="Selector not found")
+                if capture_on_error
+                else None
+            )
+            return ActionResult(
+                ok=False,
+                method="failed",
+                selector_key=key,
+                label=key,
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                error_artifacts=artifacts,
+                message=f"Không tìm thấy phần tử '{key}'",
+                tier_used=0,
+                verified=False,
+            )
+
+        # 2. Animation settle buffer (0.2-0.3s) + keyboard occlusion check
+        if settle_delay > 0:
+            time.sleep(min(0.35, max(0.0, float(settle_delay))))
+
+        if allow_hide_keyboard and bounds[3] > int(round(h * 0.52)):
+            is_ime_fn = getattr(self.mumu, "is_keyboard_shown", None)
+            hide_ime_fn = getattr(self.mumu, "hide_keyboard_if_shown", None)
+            if callable(is_ime_fn) and callable(hide_ime_fn):
+                try:
+                    if is_ime_fn(serial):
+                        hide_ime_fn(serial)
+                        time.sleep(0.25)
+                        el2, bounds2, label2, is_clk2, is_en2, walk2, tdesc2, trid2 = _locate(1.2)
+                        if bounds2 is not None:
+                            el, bounds, label, is_clk, is_en, walk_depth, target_desc, target_rid = (
+                                el2,
+                                bounds2,
+                                label2,
+                                is_clk2,
+                                is_en2,
+                                walk2,
+                                tdesc2,
+                                trid2,
+                            )
+                except Exception:
+                    pass
+
+        def _point_from_bounds(rect: tuple[int, int, int, int]) -> tuple[int, int]:
+            px = (rect[0] + rect[2]) // 2
+            py = int(round(rect[1] + (rect[3] - rect[1]) * y_in_b))
+            py = max(rect[1] + 1, min(rect[3] - 1, py)) if rect[3] - rect[1] > 2 else (rect[1] + rect[3]) // 2
+            return px, py
+
+        cx, cy = _point_from_bounds(bounds)
+        _emit(
+            f"[TÌM THẤY selector={key} ({label})] [bounds={list(bounds)}] "
+            f"[tap=({cx},{cy}) walk={walk_depth} single_shot={single_shot}]"
+        )
+
+        # 3. Tier 1 — u2 UI Click (directly on clickable+enabled node, or resolved clickable parent <= 3 levels)
+        #    Skip u2.click() when node is disabled (e.g. RN picker EditText en=false) to avoid 10s UiObject hang -> jump to Tier 2 ADB Tap!
+        tier1_executed = False
+        dev = self.mumu.get_u2_device(serial)
+        try:
+            click_obj = None
+            if el is not None and walk_depth == 0 and is_clk and is_en:
+                click_obj = el
+            elif dev is not None and is_clk and is_en:
+                if target_rid:
+                    cand = dev(resourceId=target_rid, clickable=True)
+                    if cand.exists:
+                        click_obj = cand
+                elif target_desc:
+                    cand = dev(description=target_desc, clickable=True)
+                    if cand.exists:
+                        click_obj = cand
+            if click_obj is not None:
+                with self.mumu._get_serial_lock(serial):
+                    click_obj.click()
+                tier1_executed = True
+        except Exception:
+            tier1_executed = False
+
+        if tier1_executed:
+            if not has_verify:
+                if single_shot:
+                    self._single_shot_locks.add(shot_lock_id)
+                _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 1: u2.click] [XÁC NHẬN ĂN LỆNH]")
+                return ActionResult(
+                    ok=True,
+                    method="tier1_u2_click",
+                    selector_key=key,
+                    label=label,
+                    point=(cx, cy),
+                    bounds=bounds,
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                    message=f"Đã bấm [{label}] qua Tầng 1 (u2.click, walk={walk_depth}) tại ({cx}, {cy})",
+                    tier_used=1,
+                    verified=True,
+                )
+            if self._check_post_click_verified(
+                serial,
+                selector_key_or_spec,
+                expect_gone=expect_gone,
+                expect_appear=expect_appear,
+                verify_fn=verify_fn,
+                wait_timeout=max(verify_timeout, 2.2) if single_shot else verify_timeout,
+                stop_check=stop_check,
+            ):
+                if single_shot:
+                    self._single_shot_locks.add(shot_lock_id)
+                _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 1: u2.click] [XÁC NHẬN ĂN LỆNH]")
+                return ActionResult(
+                    ok=True,
+                    method="tier1_u2_click",
+                    selector_key=key,
+                    label=label,
+                    point=(cx, cy),
+                    bounds=bounds,
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                    message=f"Đã bấm [{label}] qua Tầng 1 (u2.click) & xác minh ăn lệnh tại ({cx}, {cy})",
+                    tier_used=1,
+                    verified=True,
+                )
+            _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 1: u2.click chưa đổi màn -> leo Tầng 2 ADB Tap]")
+            # For single_shot: ONLY escalate if original element is STILL visible & enabled (proves Tier 1 was ignored)
+            if single_shot and self.find_element(serial, selector_key_or_spec, timeout=0.0) is None:
+                self._single_shot_locks.add(shot_lock_id)
+                _emit(f"[KHÓA SINGLE_SHOT: {key}] Nút đã biến mất sau Tầng 1 -> dừng leo tầng tránh bấm đúp")
+                return ActionResult(
+                    ok=True,
+                    method="tier1_u2_click",
+                    selector_key=key,
+                    label=label,
+                    point=(cx, cy),
+                    bounds=bounds,
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                    message=f"Single-shot [{label}] đã xử lý ở Tầng 1",
+                    tier_used=1,
+                    verified=True,
+                )
+
+        # 4. Tier 2 — ADB Physical Tap at live bounds center (100% immune to minimized PC window)
+        self.mumu.adb_tap(serial, cx, cy)
+        if not has_verify:
+            if single_shot:
+                self._single_shot_locks.add(shot_lock_id)
+            _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 2: ADB Tap ({cx},{cy})] [XÁC NHẬN ĂN LỆNH]")
+            return ActionResult(
+                ok=True,
+                method="tier2_adb_tap",
+                selector_key=key,
+                label=label,
+                point=(cx, cy),
+                bounds=bounds,
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                message=f"Đã bấm [{label}] qua Tầng 2 (ADB tap) tại ({cx}, {cy})",
+                tier_used=2,
+                verified=True,
+            )
+
+        if self._check_post_click_verified(
+            serial,
+            selector_key_or_spec,
+            expect_gone=expect_gone,
+            expect_appear=expect_appear,
+            verify_fn=verify_fn,
+            wait_timeout=max(verify_timeout, 2.2) if single_shot else verify_timeout,
+            stop_check=stop_check,
+        ):
+            if single_shot:
+                self._single_shot_locks.add(shot_lock_id)
+            _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 2: ADB Tap ({cx},{cy})] [XÁC NHẬN ĂN LỆNH]")
+            return ActionResult(
+                ok=True,
+                method="tier2_adb_tap",
+                selector_key=key,
+                label=label,
+                point=(cx, cy),
+                bounds=bounds,
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                message=f"Đã bấm [{label}] qua Tầng 2 (ADB tap) & xác minh ăn lệnh tại ({cx}, {cy})",
+                tier_used=2,
+                verified=True,
+            )
+
+        if single_shot and self.find_element(serial, selector_key_or_spec, timeout=0.0) is None:
+            self._single_shot_locks.add(shot_lock_id)
+            _emit(f"[KHÓA SINGLE_SHOT: {key}] Nút đã biến mất sau Tầng 2 -> dừng leo tầng tránh bấm đúp")
+            return ActionResult(
+                ok=True,
+                method="tier2_adb_tap",
+                selector_key=key,
+                label=label,
+                point=(cx, cy),
+                bounds=bounds,
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                message=f"Single-shot [{label}] đã xử lý ở Tầng 2",
+                tier_used=2,
+                verified=True,
+            )
+
+        # 5. Tier 3 — ADB Short Touch Swipe (80ms real finger press)
+        _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 2 chưa đổi màn -> leo Tầng 3 ADB Swipe 80ms]")
+        self.mumu.adb_swipe(serial, cx, cy, cx, cy, 80)
+        if self._check_post_click_verified(
+            serial,
+            selector_key_or_spec,
+            expect_gone=expect_gone,
+            expect_appear=expect_appear,
+            verify_fn=verify_fn,
+            wait_timeout=max(verify_timeout, 2.2) if single_shot else verify_timeout,
+            stop_check=stop_check,
+        ):
+            if single_shot:
+                self._single_shot_locks.add(shot_lock_id)
+            _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 3: ADB Swipe 80ms ({cx},{cy})] [XÁC NHẬN ĂN LỆNH]")
+            return ActionResult(
+                ok=True,
+                method="tier3_adb_swipe",
+                selector_key=key,
+                label=label,
+                point=(cx, cy),
+                bounds=bounds,
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                message=f"Đã bấm [{label}] qua Tầng 3 (ADB swipe 80ms) & xác minh ăn lệnh tại ({cx}, {cy})",
+                tier_used=3,
+                verified=True,
+            )
+
+        # 6. All 3 tiers failed verification -> save red-boxed PNG + XML to logs/debug_clicks/
+        _emit(f"[TÌM THẤY {key}] [bounds={list(bounds)}] [Tầng 1→2→3] [THẤT BẠI — Lưu debug artifact]")
+        artifacts = (
+            self._capture_debug_click_artifact(
+                serial,
+                key,
+                (cx, cy),
+                bounds,
+                note=f"Failed all 3 click tiers for {key} at ({cx}, {cy})",
+            )
+            if capture_on_error
+            else None
+        )
+        return ActionResult(
+            ok=False,
+            method="failed",
+            selector_key=key,
+            label=label,
+            point=(cx, cy),
+            bounds=bounds,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            error_artifacts=artifacts,
+            message=f"Bấm '{key}' ({label}) thất bại sau cả 3 tầng tại ({cx}, {cy})",
+            tier_used=3,
+            verified=False,
         )
 
     def safe_input_text(

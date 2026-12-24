@@ -201,7 +201,6 @@ class OtpFlowState(str, Enum):
     CHECK_BLACKLIST = "CHECK_BLACKLIST"
     SUBMIT_PHONE = "SUBMIT_PHONE"
     WAIT_OTP = "WAIT_OTP"
-    RESEND_OTP = "RESEND_OTP"
     PHONE_ALREADY_EXISTS = "PHONE_ALREADY_EXISTS"
     OTP_TIMEOUT = "OTP_TIMEOUT"
     ORDER_EXPIRED = "ORDER_EXPIRED"
@@ -763,19 +762,12 @@ class HupSMSClient:
         *,
         expiration: int | float | str | None = None,
         final_check_on_timeout: bool = True,
-        resend_after_seconds: float = 0.0,
-        max_resends: int = 0,
-        on_resend: Callable[[int], bool] | None = None,
     ) -> OrderStatus:
-        """Poll /check/{orderId} tracking monotonic timeout, API data.expiration, and optional resend."""
+        """Passively poll /check/{orderId} tracking monotonic timeout & API expiration (never triggers app resend)."""
         poll_interval = max(0.0, float(poll_interval))
         started_mono = self._monotonic_fn()
         deadline_mono = started_mono + max(0.0, float(max_wait_seconds))
         exp_epoch = parse_expiration_epoch(expiration)
-        resend_interval = max(0.0, float(resend_after_seconds))
-        resend_limit = max(0, int(max_resends)) if (on_resend is not None and resend_interval > 0) else 0
-        resend_count = 0
-        next_resend_at = (started_mono + resend_interval) if resend_limit > 0 else float("inf")
         attempt = 0
         consecutive_transient = 0
         last_status = OrderStatus(
@@ -819,21 +811,7 @@ class HupSMSClient:
                     return last_status
                 continue
 
-            # Trigger free mid-wait OTP resend (e.g. tap 'Gửi lại mã' at 65s) while order is still pending
-            remaining = _remaining_seconds()
-            if (
-                on_resend is not None
-                and resend_count < resend_limit
-                and remaining > poll_interval
-                and self._monotonic_fn() >= next_resend_at
-            ):
-                resend_count += 1
-                next_resend_at = self._monotonic_fn() + resend_interval
-                try:
-                    on_resend(resend_count)
-                except Exception:
-                    pass
-
+            # Strictly passive polling: NEVER trigger any in-app OTP resend (1 rented number = 1 OTP send only)
             remaining = _remaining_seconds()
             if remaining <= 0:
                 if final_check_on_timeout and not (stop_check and stop_check()):
@@ -877,12 +855,9 @@ class HupSMSClient:
         no_number_max_wait_seconds: float = 60.0,
         no_number_max_retries: int = 0,  # <= 0: unlimited wait until stock returns or stop_check triggers
         timeout_retry_cooldown_seconds: float = 5.0,
-        otp_resend_after_seconds: float = 0.0,
-        otp_max_resends: int = 0,
-        on_resend_otp: Callable[[RentOrder, int], bool] | None = None,
         before_rent_retry: Callable[[int, OtpFlowState], None] | None = None,
     ) -> OtpAcquisitionResult:
-        """Execute full OTP acquisition state machine with stock waits, resend, recovery, and fallback."""
+        """Execute full OTP acquisition state machine with passive WAIT_OTP polling, stock waits, recovery, and fallback."""
         service_chain: list[int] = [int(service_id)]
         for fid in fallback_service_ids:
             fid_int = int(fid)
@@ -1228,20 +1203,12 @@ class HupSMSClient:
                     attempt += 1
                     continue
 
-            # Poll for OTP tracking OTP_TIMEOUT_SECONDS, API expiration, and optional free resend
+            # Passively poll for OTP tracking OTP_TIMEOUT_SECONDS & API expiration (strictly 1 send per rented phone)
             _emit_state(
                 OtpFlowState.WAIT_OTP,
-                f"Chờ OTP cho {order.phone} (tối đa {int(otp_timeout_seconds)}s, poll {poll_interval_seconds}s)",
+                f"Chờ OTP thụ động cho {order.phone} (tối đa {int(otp_timeout_seconds)}s, poll {poll_interval_seconds}s)",
             )
             poll_started = self._monotonic_fn()
-
-            def _handle_resend(resend_idx: int) -> bool:
-                assert on_resend_otp is not None
-                _emit_state(
-                    OtpFlowState.RESEND_OTP,
-                    f"Chưa thấy OTP — thử bấm gửi lại mã trên app (lần {resend_idx}/{otp_max_resends})",
-                )
-                return bool(on_resend_otp(order, resend_idx))
 
             try:
                 status = self.wait_for_otp(
@@ -1252,9 +1219,6 @@ class HupSMSClient:
                     on_poll=on_poll,
                     expiration=order.expiration,
                     final_check_on_timeout=True,
-                    resend_after_seconds=otp_resend_after_seconds,
-                    max_resends=otp_max_resends,
-                    on_resend=_handle_resend if on_resend_otp is not None else None,
                 )
             except HupSMSError as exc:
                 waited = max(0.0, self._monotonic_fn() - poll_started)

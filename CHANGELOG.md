@@ -2,6 +2,25 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.18.0] — 2026-12-24 17:21:57
+- **Release**: `v1.18.0 — Eradicate-resend-otp-completely-enforce-strictly-passive (2026-12-24)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.17.2`)
+- **Summary**: Eradicate RESEND_OTP completely (enforce strictly passive WAIT_OTP + single_shot OTP submit guard) and upgrade smart_click() 3-tier resilient click engine (<=3-level parent walk, dynamic bounds ADB tap, 80ms short swipe, post-click verification, IME auto-hide, red-box debug_clicks artifacts); live-verified 3/3 rounds minimized on vbap1 and 52/52 unit tests pass
+- **Diff Stat**: `11 files changed, 820 insertions(+), 131 deletions(-)`
+- **Key Files**:
+- + `tests/test_smart_click.py` (added)
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `config/selectors.json` (modified)
+- ~ `core/ui_actions.py` (modified)
+- ~ `hupsms_client.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `tests/test_hupsms_client.py` (modified)
+- ~ `ui/main_window.py` (modified)
+- ~ `ui_driver.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.17.2] — 2026-12-24 16:53:25
 - **Release**: `v1.17.2 — Fix-phase-4-create-post-failing-to (2026-12-24)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.17.1`)

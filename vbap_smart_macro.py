@@ -733,11 +733,14 @@ class VBAPSmartMacro:
             )
             if not in_res.ok:
                 raise MuMuError(in_res.message or "Không tìm thấy ô nhập tên ('newDisplayName') trên UpdateDisplayNameScreen.")
-            next_res = self.ui.wait_and_click(
+            next_res = self.ui.smart_click(
                 inst,
                 "onboarding.continue",
                 timeout=5.0,
-                allow_ratio_fallback=False,
+                allow_hide_keyboard=True,
+                expect_gone=True,
+                verify_timeout=1.5,
+                stop_check=stop_check,
             )
             if not next_res.ok:
                 raise MuMuError(next_res.message or "Không tìm thấy nút 'Tiếp tục' trên UpdateDisplayNameScreen.")
@@ -961,7 +964,15 @@ class VBAPSmartMacro:
             if act == "EditProfileScreen":
                 return True
             if act == "ProfileSettingScreen":
-                res = self.ui.wait_and_click(inst, "settings.personal_info", timeout=5.0, allow_ratio_fallback=False, stop_check=stop_check)
+                res = self.ui.smart_click(
+                    inst,
+                    "settings.personal_info",
+                    timeout=5.0,
+                    allow_hide_keyboard=False,
+                    expect_gone=True,
+                    verify_timeout=1.4,
+                    stop_check=stop_check,
+                )
                 if not res.ok:
                     raise MuMuError("Không tìm thấy nút 'Thông tin cá nhân' trong Cài đặt.")
                 self.ui.wait_screen_ready(serial, ("EditProfileScreen",), timeout=wait_t, stop_check=stop_check)
@@ -1367,8 +1378,16 @@ class VBAPSmartMacro:
             self.mumu.adb_tap(serial, pick_pt[0], pick_pt[1])
             time.sleep(act_delay)
 
-            # 4. Wait until 'Thêm' button becomes clickable & enabled via verified selector
-            add_res = self.ui.wait_and_click(inst, "gallery.add", timeout=6.0, allow_ratio_fallback=False, stop_check=stop_check)
+            # 4. Wait until 'Thêm' button becomes clickable & enabled via 3-tier smart_click
+            add_res = self.ui.smart_click(
+                inst,
+                "gallery.add",
+                timeout=6.0,
+                allow_hide_keyboard=False,
+                expect_gone=True,
+                verify_timeout=1.5,
+                stop_check=stop_check,
+            )
             if not add_res.ok:
                 raise MuMuError("Không thấy nút 'Thêm' sáng lên sau khi chọn ảnh đăng bài.")
             time.sleep(max(0.35, act_delay))
@@ -1559,22 +1578,26 @@ class VBAPSmartMacro:
                 self.ui.wait_screen_ready(serial, ("NewsfeedScreen",), timeout=wait_t, stop_check=stop_check)
                 continue
             if act == "NewsfeedScreen":
-                # Fast direct selector click (skips swipe + full XML dump when header is already visible!)
-                s_res = self.ui.wait_and_click(
+                # 3-tier smart_click verifies transition to SearchScreen (auto-escalates u2 -> ADB tap -> ADB swipe 80ms)
+                s_res = self.ui.smart_click(
                     inst,
                     "newsfeed.search_button",
-                    timeout=1.5,
-                    retries=1,
-                    allow_ratio_fallback=False,
+                    timeout=1.8,
+                    allow_hide_keyboard=False,
+                    expect_appear="search.input",
+                    verify_timeout=1.5,
+                    capture_on_error=False,
                     stop_check=stop_check,
                 )
                 if not s_res.ok:
                     self.ui.perform_named_swipe(serial, "newsfeed_scroll_top", duration_ms=200)
-                    s_res = self.ui.wait_and_click(
+                    s_res = self.ui.smart_click(
                         inst,
                         "newsfeed.search_button",
                         timeout=3.0,
-                        allow_ratio_fallback=False,
+                        allow_hide_keyboard=False,
+                        expect_appear="search.input",
+                        verify_timeout=1.5,
                         stop_check=stop_check,
                     )
                 if not s_res.ok:

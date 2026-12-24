@@ -71,8 +71,6 @@ class MacroOptions:
     no_number_max_wait_seconds: float = 60.0
     no_number_max_retries: int = 0
     timeout_retry_cooldown_seconds: float = 5.0
-    otp_resend_after_seconds: float = 65.0
-    otp_max_resends: int = 1
     check_phone_exists_after_submit: bool = True
     rent_stagger_seconds: float = 0.35
     instance_stagger_seconds: float = 0.5
@@ -379,24 +377,32 @@ class MultiMuMuMacroRunner:
             st.note = paste_note
             self._emit_log(f"[{inst.name}] {loop_tag}Dán SĐT [{phone_input}] — {paste_note}")
             if options.auto_click_register:
-                st.phase = f"{loop_tag}3. Bấm Đăng ký..."
+                st.phase = f"{loop_tag}3. Bấm Đăng ký (1 lần duy nhất)..."
                 self._emit_state(st)
-                reg_res = self.mumu.ui.click_element(
+                shot_key = f"{inst.serial}:{order.order_id}:register.submit"
+                reg_res = self.mumu.ui.smart_click(
                     inst,
                     "register.submit",
-                    timeout=3.0,
-                    allow_ratio_fallback=False,
+                    timeout=3.5,
                     prefer_bottom=True,
+                    allow_hide_keyboard=True,
+                    expect_appear="otp.input",
+                    verify_timeout=2.2,
+                    single_shot=True,
+                    single_shot_key=shot_key,
+                    on_log=lambda m: self._emit_log(f"[{inst.name}] {loop_tag}{m}"),
                 )
                 if reg_res.ok:
                     btn_note = reg_res.message
-                else:
+                elif reg_res.tier_used == 0:
                     btn_note = self.mumu.tap_button(
                         instance=inst,
                         button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
                         hide_keyboard=True,
                         min_y_ratio=0.4375,
                     )
+                else:
+                    btn_note = reg_res.message
                 if btn_note:
                     st.note = btn_note
                     self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
@@ -439,25 +445,48 @@ class MultiMuMuMacroRunner:
             st.note = paste_note
             self._emit_log(f"[{inst.name}] {loop_tag}Dán SĐT [{phone_input}] — {paste_note}")
             if options.auto_click_register:
-                st.phase = f"{loop_tag}3. Bấm Đăng ký..."
+                st.phase = f"{loop_tag}3. Bấm Đăng ký (1 lần duy nhất)..."
                 self._emit_state(st)
                 self.mumu.hide_keyboard_if_shown(inst.serial)
-                reg_res = self.mumu.ui.click_element(
+
+                def _otp_or_server_responded() -> bool:
+                    try:
+                        x = self.mumu.dump_ui_xml(inst.serial, timeout=3, retries=1, compressed=True)
+                        lx = x.lower()
+                        if "otp-input-container" in lx or "nhập mã xác minh" in lx:
+                            return True
+                        if any(k in lx for k in ("đã tồn tại", "đã được đăng ký", "already exists", "already registered")):
+                            return True
+                    except Exception:
+                        pass
+                    return False
+
+                shot_key = f"{inst.serial}:{order.order_id}:register.submit"
+                reg_res = self.mumu.ui.smart_click(
                     inst,
                     "register.submit",
                     timeout=3.5,
-                    allow_ratio_fallback=False,
                     prefer_bottom=True,
+                    allow_hide_keyboard=True,
+                    expect_appear="otp.input",
+                    verify_fn=_otp_or_server_responded,
+                    verify_timeout=2.2,
+                    single_shot=True,
+                    single_shot_key=shot_key,
+                    on_log=lambda m: self._emit_log(f"[{inst.name}] {loop_tag}{m}"),
                 )
                 if reg_res.ok:
                     btn_note = reg_res.message
-                else:
+                elif reg_res.tier_used == 0:
+                    # Only fallback when register.submit selector was never found at all (never double-click!)
                     btn_note = self.mumu.tap_button(
                         instance=inst,
                         button_texts=("Đăng ký", "Tiếp tục", "Gửi mã", "Gửi OTP"),
                         hide_keyboard=False,
                         min_y_ratio=0.4375,
                     )
+                else:
+                    btn_note = reg_res.message
                 if btn_note:
                     st.note = btn_note
                     self._emit_log(f"[{inst.name}] {loop_tag}{btn_note}")
@@ -476,7 +505,6 @@ class MultiMuMuMacroRunner:
                 OtpFlowState.WAITING_STOCK: "1b. Kho hết số — đang chờ số...",
                 OtpFlowState.CHECK_BLACKLIST: "1b. Số trùng blacklist — đổi số...",
                 OtpFlowState.WAIT_OTP: "4. Chờ mã OTP...",
-                OtpFlowState.RESEND_OTP: "4a. Gửi lại mã OTP trên app...",
                 OtpFlowState.PHONE_ALREADY_EXISTS: "3b. SĐT đã có TK — hủy & đổi số...",
                 OtpFlowState.OTP_TIMEOUT: "4b. Timeout OTP 3p — hủy & đổi số...",
                 OtpFlowState.ORDER_EXPIRED: "4b. Đơn hết hạn — đổi số...",
@@ -506,9 +534,6 @@ class MultiMuMuMacroRunner:
                 password=options.password if options.auto_fill_form else "",
             )
 
-        def _on_resend_otp(_order: RentOrder, _resend_idx: int) -> bool:
-            return self.mumu.tap_resend_otp_if_available(inst)
-
         otp_result = self.client.acquire_otp_with_retry(
             service_id=options.service_id,
             submit_phone=_submit_phone_cb,
@@ -533,9 +558,6 @@ class MultiMuMuMacroRunner:
             no_number_max_wait_seconds=options.no_number_max_wait_seconds,
             no_number_max_retries=options.no_number_max_retries,
             timeout_retry_cooldown_seconds=options.timeout_retry_cooldown_seconds,
-            otp_resend_after_seconds=options.otp_resend_after_seconds,
-            otp_max_resends=options.otp_max_resends,
-            on_resend_otp=_on_resend_otp,
             before_rent_retry=_before_rent_retry,
         )
 

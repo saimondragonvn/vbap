@@ -502,35 +502,42 @@ class TestHupSMSClientFaultTolerance(unittest.TestCase):
         self.assertIn(15.0, self.clock.sleeps)
         self.assertIn(22.5, self.clock.sleeps)
 
-    # Scenario 14: Free mid-wait OTP resend ('Gửi lại mã') fires once at 65s while order is still pending
-    def test_14_mid_wait_resend_otp_triggered_once(self) -> None:
+    # Scenario 14: WAIT_OTP is strictly passive — ZERO resend triggers or UI actions across full 180s window
+    def test_14_wait_otp_is_strictly_passive_zero_resend_for_full_180s(self) -> None:
+        from mumu_controller import MuMuController
+
+        # Structural guarantee: resend enum, callback params, and tap_resend helper are completely eradicated
+        self.assertFalse(hasattr(OtpFlowState, "RESEND_OTP"))
+        self.assertFalse(hasattr(MuMuController, "tap_resend_otp_if_available"))
+
         self.router.queue(
             "rent",
-            {"status": "success", "data": {"orderId": "ord-rs", "phone": "0982222222", "price": 2500, "balance": 105000}},
+            {"status": "success", "data": {"orderId": "ord-passive", "phone": "0982222222", "price": 2500, "balance": 105000}},
         )
-        pending = {"status": "success", "data": {"orderId": "ord-rs", "phone": "0982222222", "status": "pending", "otp": None}}
-        # 18 polls * 4s = 72s (poll #18 sees elapsed=68s >= 65s -> triggers resend once!)
-        self.router.queue(
-            "check/ord-rs",
-            *([pending] * 18),
-            {"status": "success", "data": {"orderId": "ord-rs", "phone": "0982222222", "status": "success", "otp": "901234"}},
-        )
-        resends: list[tuple[str, int]] = []
+        pending = {"status": "success", "data": {"orderId": "ord-passive", "phone": "0982222222", "status": "pending", "otp": None}}
+        # 46 pending checks (180s @ 4s/poll) + final timeout check -> clean cancel & refund with zero resend
+        self.router.queue("check/ord-passive", *([pending] * 47))
+        self.router.queue("cancel/ord-passive", {"status": "success", "data": {"refund": 2500}})
+
+        seen_states: list[OtpFlowState] = []
+        submit_calls: list[str] = []
 
         res = self.client.acquire_otp_with_retry(
             service_id=180205,
+            submit_phone=lambda o: (submit_calls.append(o.phone), "OK")[1],
             otp_timeout_seconds=180,
             poll_interval_seconds=4,
-            otp_resend_after_seconds=65,
-            otp_max_resends=1,
-            on_resend_otp=lambda o, idx: (resends.append((o.order_id, idx)), True)[1],
+            max_phone_retries=1,
+            on_state=lambda st, _m: seen_states.append(st),
             order_logger=self.logger,
         )
 
-        self.assertTrue(res.success)
-        self.assertEqual(res.otp, "901234")
-        self.assertEqual(resends, [("ord-rs", 1)])
-        self.assertEqual(res.total_refund, 0)
+        self.assertFalse(res.success)
+        self.assertEqual(submit_calls, ["0982222222"])  # Exactly 1 submit for this rented phone!
+        self.assertEqual(res.total_refund, 2500)
+        self.assertIn(OtpFlowState.WAIT_OTP, seen_states)
+        self.assertIn(OtpFlowState.OTP_TIMEOUT, seen_states)
+        self.assertTrue(all("RESEND" not in s.value for s in seen_states))
 
     # Scenario 15: After 180s timeout, cooldown + before_rent_retry recovery runs BEFORE renting phone #2; abort saves money if recovery fails
     def test_15_timeout_cooldown_and_before_rent_retry_recovery(self) -> None:
