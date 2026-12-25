@@ -338,6 +338,20 @@ class RecoveryRunner:
                     break
                 except Exception as exc:
                     last_exc = exc
+                    if getattr(exc, "block_recovery_and_logout", False):
+                        emit(f"[BLOCK_LOGOUT] Ngắt ngay luồng tại {step.name}: {exc}")
+                        return DeviceRunResult(
+                            device_id=dev_id,
+                            ok=False,
+                            stopped=False,
+                            completed_steps=tuple(completed),
+                            skipped_checkpoints=tuple(skipped),
+                            failed_step=step.name,
+                            error_message=str(exc),
+                            recovery_events=tuple(events),
+                            error_artifacts=getattr(exc, "artifacts", None),
+                            outputs=outputs,
+                        )
                     emit(f"Lỗi bước {step.name} (lần {attempt}/{policy.max_retries}): {exc}")
 
                     if attempt >= policy.max_retries:

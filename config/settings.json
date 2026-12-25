@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "target_post_url": "https://web.vbap.vn/posts/01MAK5H0K0T4QF3N14F7JMB81D",
+  "target_user": "giahoaino1",
+  "follow_post_author": true,
+  "single_drop_amount": 20,
+  "max_drop_reload_attempts": 2,
+  "max_mission_redo_cycles": 1,
+  "post_step_timeout": 45,
+  "paste_tier_timeout": 8,
+  "profile_reload_timeout": 10,
+  "app_relaunch_timeout": 12,
+  "redo_settle_wait_seconds": 3.5,
+  "post_redo_max_reloads": 1,
+  "adb_command_timeout": 15,
+  "post_content_path": "data/post_content.txt",
+  "accounts_tracker_path": "data/accounts_tracker.json",
+  "debug_paste_dir": "logs/debug_paste",
+  "debug_incomplete_dir": "logs/debug_incomplete"
+}

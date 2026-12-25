@@ -231,6 +231,15 @@
         { "textContains": "Đăng gì đó" }
       ]
     },
+    "post.content_input": {
+      "note": "Step 7.4: Composer 'Bài viết mới' content EditText (verified live bounds=[32,372][868,772])",
+      "selectors": [
+        { "className": "android.widget.EditText", "enabled": true }
+      ],
+      "min_y_ratio": 0.12,
+      "max_y_ratio": 0.78,
+      "placeholder_hints": ["nhập nội dung....", "nhập nội dung...", "nhập nội dung"]
+    },
     "post.publish": {
       "note": "Step 7.4: Composer ViewGroup desc='Đăng' (MUST require enabled=true & clickable=true; y_ratio_in_bounds=0.65 clears top overlay y<=144)",
       "selectors": [
@@ -255,12 +264,28 @@
       "max_y_ratio": 0.16
     },
     "corn.gift_button": {
-      "note": "Step 7.5: UserProfileScreen post action Button desc='Tặng bắp' (verified live)",
+      "note": "Step 7.5: PostDetailScreen & UserProfileScreen post action Button desc='Tặng bắp' (verified live)",
       "selectors": [
         { "description": "Tặng bắp", "clickable": true, "enabled": true }
       ],
       "min_y_ratio": 0.1375,
-      "max_y_ratio": 0.9125
+      "max_y_ratio": 0.925
+    },
+    "corn.tier_20": {
+      "note": "Step 7.5: Long-press 'Tặng bắp' popup Button desc='Tặng 20 bắp' (verified live bounds=[381,566][489,626])",
+      "selectors": [
+        { "description": "Tặng 20 bắp", "clickable": true, "enabled": true },
+        { "text": "Tặng 20 bắp" },
+        { "text": "20" }
+      ]
+    },
+    "post.follow_author": {
+      "note": "Optional follow author Button desc='Theo dõi' on PostDetailScreen / UserProfileScreen (verified live)",
+      "selectors": [
+        { "description": "Theo dõi", "clickable": true, "enabled": true },
+        { "text": "Theo dõi" }
+      ],
+      "max_y_ratio": 0.35
     },
     "auth.enter_village": {
       "note": "Step 7.6: OnboardingScreen Button 'Vào làng' (verified live)",

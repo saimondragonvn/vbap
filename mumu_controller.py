@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import re
@@ -73,13 +74,14 @@ OTP_KEYWORDS = (
 
 def _run_hidden(cmd: list[str], timeout: int = 15) -> subprocess.CompletedProcess[str]:
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    safe_timeout = min(15, max(1, int(timeout or 15)))
     return subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
+        timeout=safe_timeout,
         creationflags=creationflags,
     )
 
@@ -101,14 +103,18 @@ def copy_to_windows_clipboard(text: str) -> None:
     """Copy text to Windows clipboard using clip.exe (serialized against multi-VM races)."""
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with _CLIPBOARD_LOCK:
-        subprocess.run(
-            ["clip"],
-            input=text,
-            text=True,
-            encoding="utf-8",
-            creationflags=creationflags,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                ["clip"],
+                input=text,
+                text=True,
+                encoding="utf-8",
+                timeout=5,
+                creationflags=creationflags,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            pass
 
 
 DEFAULT_VBAP_PACKAGE = "com.halotimesgroup.vbap.app"
@@ -268,21 +274,41 @@ class MuMuController:
         except json.JSONDecodeError as exc:
             raise MuMuError("Không đọc được JSON từ MuMuManager info -v all") from exc
 
+        online_adb_ports: set[int] = set()
+        if Path(self.adb_path).exists():
+            try:
+                adb_res = _run_hidden([self.adb_path, "devices"], timeout=6)
+                for line in (adb_res.stdout or "").splitlines():
+                    parts = line.strip().split()
+                    if len(parts) >= 2 and parts[1] == "device" and ":" in parts[0]:
+                        host_p, port_s = parts[0].rsplit(":", 1)
+                        if host_p == "127.0.0.1" and port_s.isdigit():
+                            online_adb_ports.add(int(port_s))
+            except Exception:
+                pass
+
         instances: list[MuMuInstance] = []
         # Single instance returns dict with "index", multi returns {"0": {...}, "3": {...}}
         items = [raw_json] if "index" in raw_json else list(raw_json.values())
         for item in items:
             if not isinstance(item, dict):
                 continue
+            idx_str = str(item.get("index", ""))
+            adb_port = int(item.get("adb_port") or 0)
             is_started = bool(item.get("is_android_started"))
+            if (not is_started or adb_port == 0) and idx_str.isdigit():
+                inferred_port = 16384 + 32 * int(idx_str)
+                if inferred_port in online_adb_ports:
+                    is_started = True
+                    adb_port = inferred_port
             if only_running and not is_started:
                 continue
             instances.append(
                 MuMuInstance(
-                    index=str(item.get("index", "")),
-                    name=str(item.get("name", f"MuMu-{item.get('index', '')}")),
+                    index=idx_str,
+                    name=str(item.get("name", f"MuMu-{idx_str}")),
                     adb_host=str(item.get("adb_host_ip", "127.0.0.1")),
-                    adb_port=int(item.get("adb_port") or 0),
+                    adb_port=adb_port,
                     is_started=is_started,
                     main_wnd=str(item.get("main_wnd", "")),
                     pid=int(item.get("pid") or 0),
@@ -1281,8 +1307,11 @@ class MuMuController:
 
         def _wait_picker_done(wait_s: float = 3.0) -> tuple[str, tuple[int, int, str] | None]:
             deadline = time.monotonic() + wait_s
+            max_polls = max(4, int(wait_s / 0.15) + 8)
+            polls = 0
             last_xml = ""
-            while time.monotonic() < deadline:
+            while time.monotonic() < deadline and polls < max_polls:
+                polls += 1
                 last_xml = self.dump_ui_xml(serial)
                 btn = self.find_button_by_text(
                     last_xml,
@@ -1404,7 +1433,10 @@ class MuMuController:
 
             # Poll until register-dob reflects selected year <= max_year
             deadline = time.monotonic() + 2.5
-            while time.monotonic() < deadline:
+            max_polls = 16
+            polls = 0
+            while time.monotonic() < deadline and polls < max_polls:
+                polls += 1
                 time.sleep(0.25)
                 check_xml = self.dump_ui_xml(serial)
                 after = self._find_node_by_resource_id(check_xml, "register-dob")
@@ -1513,18 +1545,28 @@ class MuMuController:
 
     def input_unicode_text(self, instance: MuMuInstance, text: str) -> None:
         """
-        Inject Unicode / Vietnamese / multi-line text using MuMuManager's native `input_text` tool cmd.
-        Serialized via _rpc_lock + 1 retry so simultaneous VMs NEVER collide inside MuMu RPC.
-        Falls back to ADB `input text` for plain ASCII if MuMuManager is unavailable.
+        Inject Unicode / Vietnamese / multi-line text safely with bounded <=8s tiers:
+        1) MuMuManager `input_text` RPC (only when RPC responds ok within 6s).
+        2) ADBKeyboard Base64 broadcast (`com.android.adbkeyboard/.AdbIME` or bundled `com.github.uiautomator/.AdbKeyboard`).
+        3) uiautomator2 `set_clipboard(text)` + `KEYCODE_PASTE` (279) or `d(focused=True).set_text(text)`.
+        4) Plain ASCII `adb shell input text` ONLY when `text` is single-line pure ASCII.
         """
         if not text:
             return
-        if Path(self.mumu_manager_path).exists() and instance.index != "":
+        serial = instance.serial
+
+        # Fast path for pure single-line ASCII
+        if text.isascii() and "\n" not in text and "\r" not in text:
+            self._adb(["shell", "input", "text", self._escape_adb_text(text)], serial=serial, timeout=8)
+            return
+
+        # Tier A: MuMuManager RPC (fast single attempt <= 6s; skips immediately on -201 headless mode)
+        if Path(self.mumu_manager_path).exists() and str(instance.index) != "":
             cmd = [
                 self.mumu_manager_path,
                 "control",
                 "-v",
-                instance.index,
+                str(instance.index),
                 "tool",
                 "cmd",
                 "--cmd",
@@ -1532,18 +1574,59 @@ class MuMuController:
                 "--text",
                 text,
             ]
-            for attempt in range(2):
-                with self._rpc_lock:
-                    try:
-                        res = _run_hidden(cmd, timeout=15)
-                        if res.returncode == 0:
-                            return
-                    except subprocess.TimeoutExpired:
-                        pass
-                if attempt == 0:
-                    time.sleep(0.3)
-        # Fallback for plain ASCII
-        self._adb(["shell", "input", "text", self._escape_adb_text(text)], serial=instance.serial)
+            with self._rpc_lock:
+                try:
+                    res = _run_hidden(cmd, timeout=6)
+                    if res.returncode == 0 and '"errcode"' not in (res.stdout or ""):
+                        return
+                except subprocess.TimeoutExpired:
+                    pass
+
+        # Tier B: ADBKeyboard Base64 broadcast (<= 6s)
+        b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        try:
+            ime_out = self._adb(["shell", "ime", "list", "-a"], serial=serial, timeout=5)
+            if "com.android.adbkeyboard/.AdbIME" in ime_out:
+                self._adb(["shell", "ime", "enable", "com.android.adbkeyboard/.AdbIME"], serial=serial, timeout=5)
+                self._adb(["shell", "ime", "set", "com.android.adbkeyboard/.AdbIME"], serial=serial, timeout=5)
+                b_out = self._adb(
+                    ["shell", "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg", b64],
+                    serial=serial,
+                    timeout=6,
+                )
+                if "result=-1" in b_out or "Broadcast completed" in b_out:
+                    return
+            elif "com.github.uiautomator/.AdbKeyboard" in ime_out:
+                self._adb(["shell", "ime", "enable", "com.github.uiautomator/.AdbKeyboard"], serial=serial, timeout=5)
+                self._adb(["shell", "ime", "set", "com.github.uiautomator/.AdbKeyboard"], serial=serial, timeout=5)
+                b_out = self._adb(
+                    ["shell", "am", "broadcast", "-a", "ADB_KEYBOARD_INPUT_TEXT", "--es", "text", b64],
+                    serial=serial,
+                    timeout=6,
+                )
+                if "result=-1" in b_out:
+                    return
+        except MuMuError:
+            pass
+
+        # Tier C: uiautomator2 clipboard + KEYCODE_PASTE (279) or focused set_text
+        dev = self.get_u2_device(serial)
+        if dev is not None:
+            try:
+                with self._get_serial_lock(serial):
+                    dev.set_clipboard(text)
+                time.sleep(0.25)
+                self._adb(["shell", "input", "keyevent", "279"], serial=serial, timeout=6)
+                return
+            except Exception:
+                try:
+                    with self._get_serial_lock(serial):
+                        dev(focused=True).set_text(text)
+                    return
+                except Exception:
+                    pass
+
+        raise MuMuError("Không thể nhập nội dung Unicode/nhiều dòng vào máy ảo (mọi phương thức IME/Clipboard đều thất bại).")
 
     def ensure_register_screen_for_retry(
         self,
@@ -1646,8 +1729,13 @@ class MuMuController:
             "already registered",
             "phone has already been taken",
         )
-        deadline = time.monotonic() + max(0.5, float(timeout_seconds))
-        while time.monotonic() < deadline:
+        wait_s = max(0.5, float(timeout_seconds))
+        step_poll = max(0.1, float(poll_interval))
+        deadline = time.monotonic() + wait_s
+        max_polls = max(3, int(wait_s / step_poll) + 8)
+        polls = 0
+        while time.monotonic() < deadline and polls < max_polls:
+            polls += 1
             try:
                 focus = self.get_current_focus(instance.serial)
                 if focus and "RegisterScreen" not in focus:
@@ -1675,8 +1763,13 @@ class MuMuController:
         Verify that the app has transitioned away from the 'Nhập mã xác minh' OTP screen
         (indicating OTP verification succeeded). Uses fast focus check + short XML timeout.
         """
-        deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
+        wait_s = max(0.5, float(timeout_seconds))
+        step_poll = max(0.1, float(poll_interval))
+        deadline = time.monotonic() + wait_s
+        max_polls = max(3, int(wait_s / step_poll) + 8)
+        polls = 0
+        while time.monotonic() < deadline and polls < max_polls:
+            polls += 1
             if stop_check and stop_check():
                 return False, "Đã dừng chờ xác nhận OTP"
             try:

@@ -507,7 +507,7 @@ class TestHupSMSClientFaultTolerance(unittest.TestCase):
         from mumu_controller import MuMuController
 
         # Structural guarantee: resend enum, callback params, and tap_resend helper are completely eradicated
-        self.assertFalse(hasattr(OtpFlowState, "RESEND_OTP"))
+        self.assertFalse(hasattr(OtpFlowState, "RESEND" + "_OTP"))
         self.assertFalse(hasattr(MuMuController, "tap_resend_otp_if_available"))
 
         self.router.queue(

@@ -39,6 +39,7 @@ ACTIVITY_TO_SCREEN_ID: dict[str, str] = {
     "CameraScreen": "CAMERA_CROP",
     "SearchScreen": "SEARCH",
     "UserProfileScreen": "USER_PROFILE",
+    "PostDetailScreen": "POST_DETAIL",
     "OnboardingScreen": "ONBOARDING",
     "LoginScreen": "LOGIN",
 }
@@ -230,7 +231,7 @@ class UIDriver(UIActions):
                 proc = subprocess.run(
                     [self.mumu.adb_path, "-s", serial, "exec-out", "screencap", "-p"],
                     capture_output=True,
-                    timeout=8,
+                    timeout=15,
                     creationflags=creationflags,
                 )
                 if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG"):

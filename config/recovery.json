@@ -60,13 +60,13 @@
       "sensitive": false
     },
     "STEP_4_POST_DONE": {
-      "max_retries": 2,
-      "step_timeout_seconds": 35.0,
+      "max_retries": 1,
+      "step_timeout_seconds": 45.0,
       "sensitive": true
     },
     "STEP_5_CORN_DONE": {
-      "max_retries": 2,
-      "step_timeout_seconds": 30.0,
+      "max_retries": 1,
+      "step_timeout_seconds": 150.0,
       "sensitive": true
     },
     "STEP_6_LOGOUT_DONE": {

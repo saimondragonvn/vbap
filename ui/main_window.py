@@ -72,9 +72,11 @@ from ui.widgets import (
     make_step_badge,
 )
 from vbap_smart_macro import (
+    DEFAULT_DATA_POST_FILE,
     DEFAULT_POST_FILE,
     SmartMacroConfig,
     VBAPSmartMacro,
+    ensure_vbap_hashtag,
     load_default_post_text,
 )
 
@@ -140,7 +142,7 @@ class VBAPStudioWindow(QMainWindow):
         self.job_states: dict[str, EmulatorJobState] = {}
         self._row_by_name: dict[str, int] = {}
         self._standalone_mmor_stop = threading.Event()
-        self._post_text_cache = load_default_post_text(DEFAULT_POST_FILE)
+        self._post_text_cache = load_default_post_text()
         self._log_entries: list[tuple[str, str]] = []  # (timestamp, raw_message)
         self._log_filter = "all"  # "all" | "error" | "otp"
 
@@ -1105,13 +1107,13 @@ class VBAPStudioWindow(QMainWindow):
     def _format_log_html(self, ts: str, msg: str) -> str:
         t = self.tokens
         low = msg.lower()
-        if any(k in low for k in ("lỗi", "error", "thất bại")):
+        if "[block_logout]" in low or any(k in low for k in ("lỗi", "error", "thất bại")):
             color = t.log_error
-        elif "cảnh báo" in low or "chờ kho" in low or "timeout" in low or "hết số" in low:
+        elif "cảnh báo" in low or "chờ kho" in low or "timeout" in low or "hết số" in low or "redo_missions" in low:
             color = t.log_warn
         elif msg.startswith("===") or "bắt đầu" in low:
             color = t.log_info
-        elif any(k in low for k in ("xong", "thành công", "đã mua số", "otp", "hoàn tất", "đã lưu")):
+        elif "[allow_logout]" in low or any(k in low for k in ("xong", "thành công", "đã mua số", "otp", "hoàn tất", "đã lưu")):
             color = t.log_success
         else:
             color = t.log_text
@@ -1236,8 +1238,10 @@ class VBAPStudioWindow(QMainWindow):
 
     def _rebuild_mumu_chips(self, instances: list[MuMuInstance]) -> None:
         self.mumu_instances = instances
-        # Clear existing chips immediately (hide + unparent prevents ghost overlap)
-        while self.fleet_chips_lay.count():
+        # Clear existing chips immediately (bounded loop prevents ghost overlap without bare while)
+        for _ in range(self.fleet_chips_lay.count() + 1):
+            if self.fleet_chips_lay.count() <= 0:
+                break
             item = self.fleet_chips_lay.takeAt(0)
             w = item.widget()
             if w is not None:
@@ -1361,11 +1365,14 @@ class VBAPStudioWindow(QMainWindow):
         dlg = PostEditorDialog(self._post_text_cache, self.tokens, self)
         apply_win11_titlebar_theme(dlg, self.tokens.is_dark)
         if dlg.exec() and dlg.saved_text is not None:
-            DEFAULT_POST_FILE.write_text(dlg.saved_text + "\n", encoding="utf-8")
-            self._post_text_cache = dlg.saved_text
-            self.lbl_post_preview.setText(f"{len(dlg.saved_text)} kt")
-            self.log(f"Đã lưu nội dung bài đăng ({len(dlg.saved_text)} ký tự) vào default_post.txt.")
-            self._show_toast("Đã lưu default_post.txt")
+            normalized = ensure_vbap_hashtag(dlg.saved_text)
+            DEFAULT_DATA_POST_FILE.parent.mkdir(parents=True, exist_ok=True)
+            DEFAULT_DATA_POST_FILE.write_text(normalized + "\n", encoding="utf-8")
+            DEFAULT_POST_FILE.write_text(normalized + "\n", encoding="utf-8")
+            self._post_text_cache = normalized
+            self.lbl_post_preview.setText(f"{len(normalized)} kt")
+            self.log(f"Đã lưu nội dung bài đăng ({len(normalized)} ký tự) vào data/post_content.txt & default_post.txt.")
+            self._show_toast("Đã lưu data/post_content.txt")
 
     # ------------------------------------------------------------------
     # Macro Batch Actions (100% feature parity with original gui.py)

@@ -477,14 +477,18 @@ class HupSMSClient:
                 return True
             self._sleep_fn(seconds)
             return bool(stop_check and stop_check())
-        end = self._monotonic_fn() + seconds
-        while True:
+        deadline = self._monotonic_fn() + seconds
+        max_slices = max(4, int(float(seconds) / 0.25) + 16)
+        slices = 0
+        while self._monotonic_fn() < deadline and slices < max_slices:
+            slices += 1
             if stop_check():
                 return True
-            remaining = end - self._monotonic_fn()
+            remaining = deadline - self._monotonic_fn()
             if remaining <= 0:
                 return False
             self._sleep_fn(min(0.25, remaining))
+        return bool(stop_check())
 
     def _open_url(self, req: urllib.request.Request) -> Any:
         if self._opener is not None:
@@ -557,8 +561,7 @@ class HupSMSClient:
         stop_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         retries = self.http_max_retries if max_retries is None else max(0, int(max_retries))
-        attempt = 0
-        while True:
+        for attempt in range(retries + 1):
             try:
                 return self._get_once(path, params=params)
             except HupSMSError as exc:
@@ -567,7 +570,7 @@ class HupSMSClient:
                 delay = self._compute_backoff(attempt, retry_after=exc.retry_after)
                 if self._interruptible_sleep(delay, stop_check):
                     raise
-                attempt += 1
+        raise HupSMSError("Vượt quá giới hạn thử lại HTTP", code="NETWORK_ERROR")
 
     def get_balance(self) -> int:
         payload = self._get("balance")
@@ -668,8 +671,8 @@ class HupSMSClient:
     ) -> CancelResult:
         """Fault-tolerant cancel handler covering OTP_ALREADY_RECEIVED, expiry, and min-cancel-age."""
         safe_id = urllib.parse.quote(str(order_id), safe="")
-        attempt = 0
-        while True:
+        retries = max(0, int(max_retries))
+        for attempt in range(retries + 1):
             try:
                 payload = self._get(f"cancel/{safe_id}", max_retries=0, stop_check=stop_check)
                 refund = int((payload.get("data") or {}).get("refund", 0))
@@ -725,11 +728,10 @@ class HupSMSClient:
                     )
 
                 should_retry_delay = exc.is_transient or _is_min_cancel_delay_error(msg)
-                if should_retry_delay and attempt < max_retries:
+                if should_retry_delay and attempt < retries:
                     hint = _extract_wait_seconds_hint(msg) if _is_min_cancel_delay_error(msg) else None
                     delay = hint if hint is not None else self._compute_backoff(attempt, retry_after=exc.retry_after)
                     if not self._interruptible_sleep(delay, stop_check):
-                        attempt += 1
                         continue
 
                 return CancelResult(
@@ -739,6 +741,7 @@ class HupSMSClient:
                     code=code,
                     message=msg,
                 )
+        return CancelResult(order_id=order_id, outcome="failed", refund=0, code="TIMEOUT", message="Cancel retry limit")
 
     def rerent_number(self, phone: str) -> RentOrder:
         payload = self._get("rerent", params={"phone": phone})
@@ -785,7 +788,8 @@ class HupSMSClient:
                 rem = min(rem, exp_epoch - self._time_fn())
             return rem
 
-        while True:
+        max_polls = max(25, int(max(0.0, float(max_wait_seconds)) / max(0.05, poll_interval or 0.25)) + 50)
+        while attempt < max_polls and (attempt == 0 or self._monotonic_fn() <= deadline_mono + 1.0):
             if stop_check and stop_check():
                 return last_status
 
@@ -827,6 +831,8 @@ class HupSMSClient:
             sleep_for = min(poll_interval, remaining)
             if self._interruptible_sleep(sleep_for, stop_check):
                 return last_status
+
+        return last_status
 
     def acquire_otp_with_retry(
         self,
@@ -949,7 +955,11 @@ class HupSMSClient:
             )
 
         attempt = 1
-        while attempt <= max_attempts:
+        total_cycles = 0
+        max_total_cycles = 100000
+        session_deadline = self._monotonic_fn() + 604800.0
+        while attempt <= max_attempts and total_cycles < max_total_cycles and self._monotonic_fn() < session_deadline:
+            total_cycles += 1
             if stop_check and stop_check():
                 return _stopped_result()
 

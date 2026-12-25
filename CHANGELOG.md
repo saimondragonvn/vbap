@@ -2,6 +2,30 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.18.1] — 2026-12-25 16:31:44
+- **Release**: `v1.18.1 — Fix-paste-3-tang-adbkeyboard-state-machine (2026-12-25)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.18.0`)
+- **Summary**: Fix paste 3 tang ADBKeyboard, State Machine tha 1 lan 20 bap + 2 reload + REDO_MISSIONS, khoa cung dang xuat va Global Watchdog
+- **Diff Stat**: `15 files changed, 1823 insertions(+), 444 deletions(-)`
+- **Key Files**:
+- + `config/settings.json` (added)
+- + `tests/test_paste_and_corn_state_machine.py` (added)
+- ~ `cli.py` (modified)
+- ~ `config.py` (modified)
+- ~ `config/recovery.json` (modified)
+- ~ `config/selectors.json` (modified)
+- ~ `core/ui_actions.py` (modified)
+- ~ `hupsms_client.py` (modified)
+- ~ `macro_runner.py` (modified)
+- ~ `mmor_player.py` (modified)
+- ~ `mumu_controller.py` (modified)
+- ~ `recovery_runner.py` (modified)
+- ~ `tests/test_hupsms_client.py` (modified)
+- ~ `tests/test_performance_corn.py` (modified)
+- ~ `ui/main_window.py` (modified)
+- ~ `ui_driver.py` (modified)
+- ~ `vbap_smart_macro.py` (modified)
+
 ## [v1.18.0] — 2026-12-24 17:21:57
 - **Release**: `v1.18.0 — Eradicate-resend-otp-completely-enforce-strictly-passive (2026-12-24)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.17.2`)

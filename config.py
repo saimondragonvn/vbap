@@ -103,6 +103,7 @@ class AppConfig:
     default_company: str = "Doanh Nghiệp Khác"
     default_location: str = "Hà Nội"
     default_target_user: str = "giahoaino1"
+    default_target_post_url: str = ""
     default_corn_amount: int = 20
     otp_timeout_seconds: int = 180
     poll_interval_seconds: float = 4.0
@@ -147,6 +148,7 @@ def load_config() -> AppConfig:
     default_company = os.getenv("VBAP_DEFAULT_COMPANY", "Doanh Nghiệp Khác").strip()
     default_location = os.getenv("VBAP_DEFAULT_LOCATION", "Hà Nội").strip()
     default_target_user = os.getenv("VBAP_TARGET_USER", "giahoaino1").strip()
+    default_target_post_url = os.getenv("VBAP_TARGET_POST_URL", "").strip()
     default_corn_amount = _parse_int_env("VBAP_CORN_AMOUNT", 20, minimum=1)
     otp_timeout_seconds = _parse_int_env("OTP_TIMEOUT_SECONDS", 180, minimum=10)
     poll_interval_seconds = _parse_float_env("POLL_INTERVAL_SECONDS", 4.0, minimum=0.5)
@@ -174,6 +176,7 @@ def load_config() -> AppConfig:
         default_company=default_company,
         default_location=default_location,
         default_target_user=default_target_user,
+        default_target_post_url=default_target_post_url,
         default_corn_amount=default_corn_amount,
         otp_timeout_seconds=otp_timeout_seconds,
         poll_interval_seconds=poll_interval_seconds,

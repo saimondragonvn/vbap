@@ -121,27 +121,27 @@ class TestPerformanceAndExactCorn(unittest.TestCase):
         self.assertEqual(mumu.swipes.count(int(macro.perf["long_press_duration_ms"])), 1)
         self.assertEqual(mumu.taps[-1], (435, 596))
 
-    def test_04_partial_credit_tops_up_exact_deficit_to_20(self) -> None:
-        # Initial count 120 -> first 'Tặng 20' says insufficient -> falls back to 'Tặng 10' (120->130)
-        # -> ProfileScreen refresh confirms +10 arrived -> re-opens post (still 130)
-        # -> loop tops up EXACT deficit 10 (130->140) -> stops at 20/20 (zero oversending!)
+    def test_04_single_drop_20_recovers_after_reload_1_without_splitting_tiers(self) -> None:
+        # Initial count 120 -> first SINGLE_DROP_20 says insufficient (never splits to 10!)
+        # -> [RELOAD_DROP 1/2] pulls Profile once -> re-opens Deep Link -> drops full 20 corn (120->140)!
         mumu = _FakeMuMu(
             [
                 _post_xml(120),
                 _post_xml(120, '<node class="android.widget.TextView" text="Số dư không đủ" bounds="[100,500][400,560]" />'),
-                _post_xml(130),
-                _post_xml(130),
+                _post_xml(120),
                 _post_xml(140),
             ]
         )
         macro = VBAPSmartMacro(mumu)
         macro.perf["action_delay"] = 0.0
         macro.perf["balance_refresh_wait"] = 0.0
-        macro.wait_for_corn_balance = lambda *a, **kw: 10  # type: ignore[method-assign]
-        macro._goto_search_screen = lambda _inst, stop_check=None: True  # type: ignore[method-assign]
+        reload_calls = {"n": 0}
+        macro.reload_profile_once = lambda *a, **kw: (reload_calls.__setitem__("n", reload_calls["n"] + 1), 20)[1]  # type: ignore[method-assign]
         res = macro.drop_corn_on_user(self.inst, SmartMacroConfig(target_user="giahoaino1", corn_amount=20))
         self.assertIn("20/20 bắp", res)
         self.assertIn("120 → 140", res)
+        self.assertEqual(reload_calls["n"], 1)
+        self.assertTrue(macro.can_logout(self.inst.serial))
 
     def test_05_slow_backend_reconciles_without_double_send(self) -> None:
         # Post starts at 120 -> tap 'Tặng 20' -> backend lags past the 2.2s poll loop

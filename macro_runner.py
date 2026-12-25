@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -21,7 +21,7 @@ from hupsms_client import (
 )
 from mmor_player import MmorPlayer, MmorStep
 from mumu_controller import MuMuController, MuMuError, MuMuInstance, copy_to_windows_clipboard, format_phone_for_input
-from vbap_smart_macro import SmartMacroConfig, VBAPSmartMacro
+from vbap_smart_macro import IncompleteCornLogoutBlockedError, SmartMacroConfig, VBAPSmartMacro
 
 
 @dataclass
@@ -210,7 +210,9 @@ class MultiMuMuMacroRunner:
                 self._emit_state(st)
                 return
 
-            while True:
+            max_session_loops = 100000 if infinite else max_loops
+            session_deadline = time.monotonic() + 604800.0
+            while loop_idx < max_session_loops and time.monotonic() < session_deadline:
                 if self._stop_event.is_set():
                     st.phase = "Đã dừng"
                     st.is_done = True
@@ -231,6 +233,15 @@ class MultiMuMuMacroRunner:
                 try:
                     finished_note = self._run_one_cycle(inst, st, options, loop_tag)
                     consecutive_vm_errors = 0
+                except IncompleteCornLogoutBlockedError as block_exc:
+                    # STRICT RULE: NEVER log out or keep looping when 20-corn drop is unconfirmed!
+                    st.phase = f"{loop_tag}GIỮ ĐĂNG NHẬP (CHƯA ĐỦ 20 BẮP)"
+                    st.note = str(block_exc)
+                    st.is_error = True
+                    st.is_done = True
+                    self._emit_state(st)
+                    self._emit_log(f"[{inst.name}] {loop_tag}{block_exc}")
+                    break
                 except HupSMSError as api_exc:
                     # Stop looping immediately on fatal account/balance errors
                     if api_exc.code in ("INSUFFICIENT_BALANCE", "MISSING_API_KEY", "INVALID_API_KEY", "UNAUTHORIZED"):
@@ -311,8 +322,7 @@ class MultiMuMuMacroRunner:
             if self.mumu.detect_anr_dialog(inst.serial, focus_line=cur_focus, read_xml=False):
                 anr_res = self.mumu.recover_from_anr(inst)
                 self._emit_log(f"[{inst.name}] {loop_tag}Tự phục hồi ANR trước khi chạy: {anr_res}")
-                if anr_res == "anr_force_restarted":
-                    VBAPSmartMacro(self.mumu).logout_and_open_register(inst, stop_check=self._stop_event.is_set)
+                # NEVER call logout_and_open_register blindly on ANR (protects incomplete-corn accounts!)
                 cur_focus = self.mumu.get_current_focus(inst.serial)
 
         if cur_focus and "RegisterScreen" in cur_focus and hasattr(self.mumu, "get_app_pss_mb"):
@@ -646,6 +656,11 @@ class MultiMuMuMacroRunner:
                     time.sleep(float(perf.get("post_otp_delay", options.mmor_delay_after_otp)))
                     if options.post_otp_mode == "smart" and options.smart_macro is not None:
                         smart = VBAPSmartMacro(self.mumu)
+                        cycle_smart_cfg = replace(
+                            options.smart_macro,
+                            account_phone=st.phone,
+                            account_order_id=st.order_id,
+                        )
 
                         def _on_smart(phase_text: str) -> None:
                             st.phase = f"{loop_tag}7. {phase_text}"
@@ -654,7 +669,7 @@ class MultiMuMuMacroRunner:
 
                         res = smart.run(
                             inst,
-                            options.smart_macro,
+                            cycle_smart_cfg,
                             stop_check=self._stop_event.is_set,
                             on_step=_on_smart,
                         )

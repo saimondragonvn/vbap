@@ -164,14 +164,19 @@ def _interruptible_sleep(seconds: float, stop_check: Callable[[], bool] | None) 
     """Sleep in 0.1s slices; returns True if interrupted by stop_check."""
     if seconds <= 0:
         return bool(stop_check and stop_check())
-    end = time.monotonic() + seconds
-    while True:
+    wait_s = float(seconds)
+    deadline = time.monotonic() + wait_s
+    max_slices = max(4, int(wait_s / 0.1) + 12)
+    slices = 0
+    while time.monotonic() < deadline and slices < max_slices:
+        slices += 1
         if stop_check and stop_check():
             return True
-        rem = end - time.monotonic()
+        rem = deadline - time.monotonic()
         if rem <= 0:
             return False
         time.sleep(min(0.1, rem))
+    return bool(stop_check and stop_check())
 
 
 class MmorPlayer:

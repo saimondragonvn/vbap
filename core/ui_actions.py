@@ -320,8 +320,13 @@ class UIActions:
         _key, specs, _fb, cfg_min_y, cfg_max_y = self._resolve_spec(selector_key_or_spec)
         lo_y = cfg_min_y if min_y_ratio is None else float(min_y_ratio)
         hi_y = cfg_max_y if max_y_ratio is None else float(max_y_ratio)
-        deadline = time.monotonic() + max(0.0, float(timeout))
-        while True:
+        step_poll = max(0.05, float(poll_interval))
+        wait_s = max(0.0, float(timeout))
+        deadline = time.monotonic() + wait_s
+        max_polls = max(2, int(wait_s / step_poll) + 8)
+        polls = 0
+        while polls < max_polls and (polls == 0 or time.monotonic() <= deadline):
+            polls += 1
             if stop_check and stop_check():
                 return None
             hit = self._match_once_u2(
@@ -337,7 +342,8 @@ class UIActions:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            time.sleep(min(poll_interval, remaining))
+            time.sleep(min(step_poll, remaining))
+        return None
 
     def wait_gone(
         self,
@@ -349,8 +355,13 @@ class UIActions:
         stop_check: Callable[[], bool] | None = None,
     ) -> bool:
         """Return True once the target selector disappears from screen."""
-        deadline = time.monotonic() + max(0.0, float(timeout))
-        while True:
+        step_poll = max(0.05, float(poll_interval))
+        wait_s = max(0.0, float(timeout))
+        deadline = time.monotonic() + wait_s
+        max_polls = max(2, int(wait_s / step_poll) + 8)
+        polls = 0
+        while polls < max_polls and (polls == 0 or time.monotonic() <= deadline):
+            polls += 1
             if stop_check and stop_check():
                 return False
             if self.find_element(serial, selector_key_or_spec, timeout=0.0) is None:
@@ -358,7 +369,8 @@ class UIActions:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            time.sleep(min(poll_interval, remaining))
+            time.sleep(min(step_poll, remaining))
+        return False
 
     def capture_error_artifacts(self, serial: str, tag: str = "ui_error") -> dict[str, str]:
         """Save UI XML dump and PNG screenshot into `logs/errors/` strictly on failure."""
@@ -396,7 +408,7 @@ class UIActions:
             proc = subprocess.run(
                 [self.mumu.adb_path, "-s", serial, "exec-out", "screencap", "-p"],
                 capture_output=True,
-                timeout=8,
+                timeout=15,
                 creationflags=creationflags,
             )
             if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG"):
@@ -670,7 +682,7 @@ class UIActions:
                 proc = subprocess.run(
                     [self.mumu.adb_path, "-s", serial, "exec-out", "screencap", "-p"],
                     capture_output=True,
-                    timeout=8,
+                    timeout=15,
                     creationflags=creationflags,
                 )
                 if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG"):
@@ -731,8 +743,12 @@ class UIActions:
         stop_check: Callable[[], bool] | None = None,
     ) -> bool:
         """Poll screen state up to `wait_timeout` to verify that a click genuinely took effect."""
-        deadline = time.monotonic() + max(0.2, float(wait_timeout))
-        while True:
+        wait_s = max(0.2, float(wait_timeout))
+        deadline = time.monotonic() + wait_s
+        max_polls = max(3, int(wait_s / 0.15) + 8)
+        polls = 0
+        while polls < max_polls and (polls == 0 or time.monotonic() <= deadline):
+            polls += 1
             if stop_check and stop_check():
                 return False
             if verify_fn is not None:
@@ -751,6 +767,7 @@ class UIActions:
             if remaining <= 0:
                 return False
             time.sleep(min(0.2, remaining))
+        return False
 
     def smart_click(
         self,
@@ -1209,9 +1226,14 @@ class UIActions:
     ) -> str:
         """Poll current Android Activity name via persistent u2 until one of `activities` is focused."""
         targets = (activities,) if isinstance(activities, str) else tuple(activities)
-        deadline = time.monotonic() + max(0.2, float(timeout))
+        step_poll = max(0.05, float(poll_interval))
+        wait_s = max(0.2, float(timeout))
+        deadline = time.monotonic() + wait_s
+        max_polls = max(3, int(wait_s / step_poll) + 8)
+        polls = 0
         last_act = ""
-        while True:
+        while polls < max_polls and (polls == 0 or time.monotonic() <= deadline):
+            polls += 1
             if stop_check and stop_check():
                 return last_act
             focus = self.mumu.get_current_focus(serial)
@@ -1222,7 +1244,8 @@ class UIActions:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return last_act
-            time.sleep(min(poll_interval, remaining))
+            time.sleep(min(step_poll, remaining))
+        return last_act
 
     def input_text_safe(
         self,
@@ -1359,8 +1382,12 @@ class UIActions:
             )
 
         if wait_activity:
-            deadline = time.monotonic() + max(0.5, float(timeout))
-            while time.monotonic() < deadline:
+            wait_s = max(0.5, float(timeout))
+            deadline = time.monotonic() + wait_s
+            max_polls = max(4, int(wait_s / 0.2) + 8)
+            polls = 0
+            while time.monotonic() < deadline and polls < max_polls:
+                polls += 1
                 focus = self.mumu.get_current_focus(serial)
                 if wait_activity in focus:
                     return ActionResult(
